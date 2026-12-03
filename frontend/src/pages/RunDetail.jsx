@@ -464,7 +464,7 @@ export default function RunDetail({ params, onNavigate }) {
         </section>
       )}
 
-      <Recommendations run={run} tests={withState} />
+      <Recommendations run={run} />
 
       {(run.regressions || []).length > 0 && (
         <section className="card">

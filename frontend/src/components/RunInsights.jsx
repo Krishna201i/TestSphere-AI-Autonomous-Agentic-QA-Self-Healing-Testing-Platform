@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
-import { auditedPages, byKind, byPage, duration, recommendations, span, timing } from '../lib/runInsights';
+import { auditedPages, byKind, byPage, duration, span, timing } from '../lib/runInsights';
 import { StageIcon } from '../pages/Autopilot';
 import { selectableRow } from '../lib/a11y';
 
@@ -91,9 +91,9 @@ export function PageTable({ tests }) {
   );
 }
 
-/** What to do next, most urgent first. */
-export function Recommendations({ run, tests }) {
-  const recs = recommendations(run, tests);
+/** What to do next, most urgent first: worked out by the server, the same list the report shows. */
+export function Recommendations({ run }) {
+  const recs = run?.recommendations || [];
   if (!recs.length) return null;
   const Icon = { bad: XCircle, warn: AlertTriangle, ok: CheckCircle2 };
   return (

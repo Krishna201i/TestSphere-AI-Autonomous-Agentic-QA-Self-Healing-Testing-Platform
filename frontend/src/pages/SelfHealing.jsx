@@ -5,6 +5,7 @@ import { plural, pct, timeAgo } from '../lib/derive';
 import { usePaged } from '../lib/usePaged';
 import Pager from '../components/Pager';
 import { Screenshot } from './RunDetail';
+import { useWorkspace } from '../state/Workspace';
 
 const FILTERS = [['pending', 'To review'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All']];
 const COUNT = { pending: 'pending', approved: 'approved', rejected: 'rejected', all: 'total' };
@@ -26,14 +27,18 @@ function Headline({ data }) {
 }
 
 export default function SelfHealing() {
+  const { setHealsToReview } = useWorkspace();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [filter, setFilter] = useState('pending');
   const [busy, setBusy] = useState(null);
 
   const load = useCallback(() => {
-    getHeals().then(setData).catch((err) => setError(err.message));
-  }, []);
+    getHeals().then((d) => {
+      setData(d);
+      setHealsToReview?.(d?.pending || 0); // approving the last heal clears the top bar's count at once
+    }).catch((err) => setError(err.message));
+  }, [setHealsToReview]);
   useEffect(load, [load]);
 
   const heals = useMemo(() => (data?.heals || []).filter((h) => filter === 'all' || decisionOf(h) === filter), [data, filter]);

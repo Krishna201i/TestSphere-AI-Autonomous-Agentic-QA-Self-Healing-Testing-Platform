@@ -280,3 +280,26 @@ def test_the_summary_says_how_many_passes_are_proven_to_catch_a_break():
     lines = run_summary({"total": 8, "passed": 8, "previous_run_id": None, "verified": 3, "render_only": 4}, results, [])
     assert lines[1] == ("3 of the passing tests are proven to catch a break (they failed on a deliberately broken "
                         "copy of their page); 4 tests only check that a page opens.")
+
+
+def test_what_to_do_next_comes_from_the_run_and_reads_the_same_on_the_page_and_in_the_report():
+    from app.reporting.document import recommendations
+
+    page = {"url": "https://shop.example/", "latency_ms": 2100, "lang": None, "images_without_alt": 2}
+    tests = [
+        {"status": "PASSED"},
+        {"status": "FAILED", "diagnosis": {"label": "Check did not hold"}},
+        {"status": "PASSED", "healed": True},
+        {"status": "FAILED", "quarantined": True},
+    ]
+    run = {"tests": tests, "regressions": [{}], "security_findings": [{"tier": "hardening"}],
+           "analysis": {"start": page}, "summary": {"render_only": 1}}
+    recs = recommendations(run)
+    assert [r["title"] for r in recs] == [
+        "Fix 1 failing test", "Look at 1 regression first", "Update 1 self-healed locator", "Review 1 quarantined failure",
+        "Add 1 missing defence", "Speed up 1 slow page", "Describe 2 images with alt text", "Declare the language of 1 page",
+        "Strengthen 1 test that only checks a page opens",
+    ]
+    assert "Most common cause: Check did not hold (1)" in recs[0]["detail"]
+    assert [r["title"] for r in recommendations({"tests": [{"status": "PASSED"}]})] == ["Nothing to fix"]
+    assert recommendations({"tests": []}) == []  # a run with no tests has nothing to say yet

@@ -343,7 +343,8 @@ def test_quick_run_creates_a_project_and_queues_a_run(no_background):
     again = client.post("/api/pipelines/quick", json={"url": "https://shop.example/"})
     assert again.status_code == 409
     assert len(client.get("/api/projects").json()) == 1
-    assert client.get(f"/api/pipelines/runs/{run['id']}").json()["id"] == run["id"]
+    detail = client.get(f"/api/pipelines/runs/{run['id']}").json()
+    assert detail["id"] == run["id"] and detail["recommendations"] == []  # what to do next comes with the run
     assert [r["id"] for r in client.get("/api/pipelines/runs").json()] == [run["id"]]
 
 

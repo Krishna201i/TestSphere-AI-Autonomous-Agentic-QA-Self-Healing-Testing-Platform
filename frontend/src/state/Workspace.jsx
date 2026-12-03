@@ -19,6 +19,7 @@ import {
   getBlueprint,
   getDeployments,
   getExecutionStats,
+  getHeals,
   getFindings,
   getPipelineRuns,
   getSystem,
@@ -137,6 +138,7 @@ export function WorkspaceProvider({ uid, children }) {
   const [applications, setApplications] = useState([]);
   const [testCases, setTestCases] = useState([]);
   const [executions, setExecutions] = useState([]);
+  const [healsToReview, setHealsToReview] = useState(0); // the Self-Healing count in the top bar
   const [executionTotals, setExecutionTotals] = useState(null); // over all executions; `executions` is the recent ones
   const [findings, setFindings] = useState([]); // every tracked finding (server)
   const [serverAudit, setServerAudit] = useState([]);
@@ -193,6 +195,7 @@ export function WorkspaceProvider({ uid, children }) {
     // A failed refresh keeps what is known; `false` only when the backend has no /api/system
     getSystem().then(setSystem).catch((err) => setSystem((prev) => (err.kind === 'outdated' ? false : prev)));
     getExecutionStats().then(setExecutionTotals).catch(() => setExecutionTotals(null)); // older backend: count the list
+    getHeals(1).then((d) => setHealsToReview(d?.pending || 0)).catch(() => {}); // with the data, not on every click
     if (p) setProjects(p);
     if (a) setApplications(a);
     if (t) setTestCases(t);
@@ -387,11 +390,11 @@ export function WorkspaceProvider({ uid, children }) {
 
   const value = useMemo(() => ({
     operator, setOperator, system, blueprints, blueprint, ingest, ingesting, openBlueprint,
-    health, projects, applications, testCases, executions, executionTotals, findings, refresh,
+    health, projects, applications, testCases, executions, executionTotals, findings, refresh, healsToReview, setHealsToReview,
     lastScan, scanHistory, scanning, runScan,
     approvals, approve, retests, retest, retesting, selectedKey, setSelectedKey,
     lastRun, running, runPipeline, addTarget, audit, pipelineRuns, refreshRuns, deployments, refreshDeployments,
-  }), [pipelineRuns, refreshRuns, deployments, refreshDeployments, health, projects, applications, testCases, executions, executionTotals, findings, refresh, lastScan, scanHistory, scanning, runScan,
+  }), [pipelineRuns, refreshRuns, deployments, refreshDeployments, health, projects, applications, testCases, executions, executionTotals, findings, refresh, healsToReview, lastScan, scanHistory, scanning, runScan,
     approvals, approve, retests, retest, retesting, selectedKey, lastRun, running, runPipeline, addTarget, audit, operator, setOperator, system, blueprints, blueprint, ingest, ingesting, openBlueprint]);
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

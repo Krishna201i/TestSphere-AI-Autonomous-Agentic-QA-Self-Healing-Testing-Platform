@@ -27,7 +27,7 @@ from app.pipeline import deploy, scheduler
 from app.pipeline.profile import GenerationProfile
 from app.pipeline.runner import active_run, cancel_run, start_run
 from app.ratelimit import limit_runs
-from app.reporting.document import build_report, render_html
+from app.reporting.document import build_report, recommendations, render_html
 from app.reporting.pdf import html_to_pdf
 from app.services.project_service import ProjectService
 
@@ -120,7 +120,8 @@ def list_runs(
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: int, db: Store = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
-    return ensure_owned(user, db.get(PIPELINE_RUNS, run_id), "Pipeline run")
+    run = ensure_owned(user, db.get(PIPELINE_RUNS, run_id), "Pipeline run")
+    return {**run, "recommendations": recommendations(run)}  # the same list the report shows
 
 
 _XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")

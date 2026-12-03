@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { byKind, byPage, filterTests, recommendations, tally, timing } from '../lib/runInsights';
+import { byKind, byPage, filterTests, tally, timing } from '../lib/runInsights';
 
 const api = vi.hoisted(() => ({ getPipelineRun: vi.fn(), getRunShares: vi.fn(async () => []) }));
 vi.mock('../services/api', async (importOriginal) => ({ ...(await importOriginal()), ...api }));
@@ -48,16 +48,6 @@ describe('run insights', () => {
     expect(filterTests(TESTS, { result: 'healed' }).map((t) => t.execution_id)).toEqual([4]);
   });
 
-  it('works out what to do next from the run itself', () => {
-    const recs = recommendations({ regressions: [{}], security_findings: [{ tier: 'hardening' }], analysis: { start: PAGE } }, TESTS);
-    expect(recs.map((r) => r.title)).toEqual([
-      'Fix 1 failing test', 'Look at 1 regression first', 'Update 1 self-healed locator', 'Review 1 quarantined failure',
-      'Add 1 missing defence', 'Speed up 1 slow page', 'Describe 2 images with alt text', 'Declare the language of 1 page',
-    ]);
-    expect(recs[0].detail).toContain('Most common cause: Check did not hold (1)');
-    expect(recommendations({}, TESTS.filter((t) => t.status === 'PASSED' && !t.healed))[0].title).toBe('Nothing to fix');
-  });
-
   it('times the run', () => {
     const t = timing(TESTS, 2);
     expect(t.slowest.map((x) => x.execution_id)).toEqual([3, 4]);
@@ -75,6 +65,7 @@ describe('RunDetail in depth', () => {
       stages: [{ key: 'execute', label: 'Execute tests', status: 'failed', detail: '3 of 5 passed', started_at: '2026-11-01T10:01:00Z', finished_at: '2026-11-01T10:03:30Z' }],
       summary: { total: 5, passed: 3, failed: 1, quarantined_failed: 1, healed: 1, narrative: [] },
       tests: TESTS,
+      recommendations: [{ level: 'bad', title: 'Fix 1 failing test', detail: 'They fail the run.' }], // worked out by the server
       analysis: { start: PAGE, pages: [] },
       security_findings: [{ check_id: 'SEC-HDR-CSP', title: 'No Content-Security-Policy', severity: 'low', tier: 'hardening',
         component: 'https://shop.example/', evidence: ['No CSP header'], recommendation: 'Send a CSP header' }],

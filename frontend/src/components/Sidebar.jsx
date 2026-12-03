@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   History, Layers, LayoutDashboard, ScrollText, Settings, ShieldCheck, ShieldHalf, Target, Wand2,
 } from 'lucide-react';
-import { getHeals } from '../services/api';
+import { useWorkspace } from '../state/Workspace';
 
 /** The main pages, in the order people use them: what happened, what to run, what needs a decision, then writing tests. */
 export const NAV = [
@@ -47,14 +47,8 @@ function Link({ item, page, onNavigate, count }) {
  * Self-Healing carries how many heals wait for a decision.
  */
 export default function Sidebar({ page, onNavigate, open, onClose }) {
-  const [toReview, setToReview] = useState(0);
-
-  // Recounted on each page change, so approving the last heal clears the count
-  useEffect(() => {
-    let alive = true;
-    getHeals().then((d) => alive && setToReview(d?.pending || 0)).catch(() => {});
-    return () => { alive = false; };
-  }, [page]);
+  // Counted with the workspace's data refresh; the Self-Healing page updates it as heals are reviewed
+  const toReview = useWorkspace().healsToReview || 0;
 
   // Escape closes the drawer
   useEffect(() => {

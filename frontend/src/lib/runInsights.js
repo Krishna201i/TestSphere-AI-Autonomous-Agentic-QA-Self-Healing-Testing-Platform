@@ -103,52 +103,6 @@ export function auditedPages(run) {
   return [a.start, ...(a.pages || [])].filter(Boolean);
 }
 
-/** What to do next, most urgent first: [{ level: 'bad' | 'warn' | 'ok', title, detail }]. */
-export function recommendations(run, tests) {
-  const list = tests || [];
-  const recs = [];
-  const add = (level, title, detail) => recs.push({ level, title, detail });
-  const failing = list.filter((t) => t.status === 'FAILED' && !t.quarantined);
-  if (failing.length) {
-    const causes = new Map();
-    failing.forEach((t) => t.diagnosis?.label && causes.set(t.diagnosis.label, (causes.get(t.diagnosis.label) || 0) + 1));
-    const top = [...causes.entries()].sort((a, b) => b[1] - a[1])[0];
-    add('bad', `Fix ${failing.length} failing test${failing.length === 1 ? '' : 's'}`,
-      `They fail the run. Open each for its diagnosis, failing step and screenshot.${top ? ` Most common cause: ${top[0]} (${top[1]}).` : ''}`);
-  }
-  const regressions = run?.regressions || [];
-  if (regressions.length) {
-    add('bad', `Look at ${regressions.length} regression${regressions.length === 1 ? '' : 's'} first`,
-      'These passed in the previous run and fail now: the likeliest sign of a change that broke something.');
-  }
-  const findings = run?.security_findings || [];
-  const proven = findings.filter((f) => f.tier === 'proven');
-  if (proven.length) add('bad', `Fix ${proven.length} proven security issue${proven.length === 1 ? '' : 's'}`, 'The scan showed the harm itself. See Security findings for the evidence and the fix.');
-  const healed = list.filter((t) => t.healed);
-  if (healed.length) {
-    add('warn', `Update ${healed.length} self-healed locator${healed.length === 1 ? '' : 's'}`,
-      'They passed only because a broken locator was repaired during the run. Open each test to see the old and new locator.');
-  }
-  const flaky = list.filter((t) => t.flaky);
-  if (flaky.length) add('warn', `Stabilise ${flaky.length} flaky test${flaky.length === 1 ? '' : 's'}`, 'Their result keeps changing between runs: usually late-loading content or shared state.');
-  const quarantined = list.filter((t) => t.status === 'FAILED' && t.quarantined);
-  if (quarantined.length) {
-    add('warn', `Review ${quarantined.length} quarantined failure${quarantined.length === 1 ? '' : 's'}`,
-      'They do not fail the run. Either the app has a problem the test found, or the test assumes too much: fix one, then release it.');
-  }
-  const hardening = findings.filter((f) => f.tier === 'hardening');
-  if (hardening.length) add('warn', `Add ${hardening.length} missing defence${hardening.length === 1 ? '' : 's'}`, 'Missing security headers or cookie flags: no harm shown, but each is a cheap layer of protection.');
-  const pages = auditedPages(run);
-  const slow = pages.filter((p) => (p.latency_ms || 0) > 1500);
-  if (slow.length) add('warn', `Speed up ${slow.length} slow page${slow.length === 1 ? '' : 's'}`, `First response over 1.5 s: ${slow.slice(0, 3).map((p) => `${p.url} (${p.latency_ms} ms)`).join(', ')}`);
-  const noAlt = pages.reduce((n, p) => n + (p.images_without_alt || 0), 0);
-  if (noAlt) add('warn', `Describe ${noAlt} image${noAlt === 1 ? '' : 's'} with alt text`, 'Screen-reader users hear nothing, or the file name, for these images.');
-  const noLang = pages.filter((p) => !p.lang);
-  if (noLang.length) add('warn', `Declare the language of ${noLang.length} page${noLang.length === 1 ? '' : 's'}`, 'Add lang="…" to <html> so screen readers use the right voice.');
-  if (!recs.length && list.length) add('ok', 'Nothing to fix', 'Every test that counts passed, nothing regressed and the scan proved no issue.');
-  return recs;
-}
-
 /** Tests narrowed by kind, result and a search over name, page and checks. */
 export function filterTests(tests, { kind = 'all', result = 'all', query = '' } = {}) {
   const q = query.trim().toLowerCase();

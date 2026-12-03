@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   globalThis.URL.createObjectURL ??= () => 'blob:x';
   globalThis.URL.revokeObjectURL ??= () => {};
-  ws.current = { pipelineRuns: null, projects: null };
+  ws.current = { pipelineRuns: null, projects: null, setHealsToReview: vi.fn() };
 });
 afterEach(cleanup);
 
@@ -40,6 +40,7 @@ describe('Self-Healing page', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Approve heal of #login' }));
     await waitFor(() => expect(api.reviewHeal).toHaveBeenCalledWith(11, '#login', 'approve'));
     expect(api.getHeals).toHaveBeenCalledTimes(2); // reloaded after the decision
+    expect(ws.current.setHealsToReview).toHaveBeenLastCalledWith(1); // and the top bar's count follows
   });
 
   it('a rejected heal shows who rejected it and can still be approved', async () => {
@@ -103,9 +104,10 @@ describe('Sidebar', () => {
   });
 
   it('shows how many heals wait for a decision', async () => {
-    api.getHeals.mockResolvedValueOnce({ heals: [], total: 3, pending: 2, approved: 1, rejected: 0 });
+    ws.current = { ...ws.current, healsToReview: 2 };
     render(<Sidebar page="home" onNavigate={vi.fn()} open={false} onClose={vi.fn()} />);
     expect(await screen.findByRole('button', { name: /^Self-Healing\W+2 to review$/ })).toBeTruthy();
+    expect(api.getHeals).not.toHaveBeenCalled(); // the count comes with the workspace data, not a request per page
   });
 
   it('ends the drawer with Settings, Audit log and Privacy', () => {

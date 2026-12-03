@@ -230,15 +230,19 @@ def _steps_html(steps: list[dict[str, Any]]) -> str:
     return "".join(out)
 
 
-def _recommendations(run: dict[str, Any], tests: list[dict[str, Any]], findings: list[dict[str, Any]] | None) -> list[tuple[str, str, str]]:
-    """(level, title, detail): what to do next, worked out from the run's own results."""
+def recommendations(run: dict[str, Any]) -> list[dict[str, str]]:
+    """What to do next, most urgent first, worked out from the run's own results:
+    ``{"level": "bad" | "warn" | "ok", "title", "detail"}``.  The run page and the
+    report both show this list."""
+    tests = run.get("tests") or []
+    findings = run.get("security_findings")
     recs: list[tuple[str, str, str]] = []
     failing = [t for t in tests if t.get("status") == "FAILED" and not t.get("quarantined")]
     if failing:
         causes = Counter((t.get("diagnosis") or {}).get("label") for t in failing if t.get("diagnosis"))
         top = f" Most common cause: {causes.most_common(1)[0][0]} ({causes.most_common(1)[0][1]})." if causes else ""
         recs.append(("bad", f"Fix {plural(len(failing), 'failing test')}",
-                     "They fail the run. Each is listed under Failures with its diagnosis, failing step and screenshot." + top))
+                     "They fail the run. Each one comes with its diagnosis, failing step and screenshot." + top))
     regressions = run.get("regressions") or []
     if regressions:
         recs.append(("bad", f"Look at {plural(len(regressions), 'regression')} first",
@@ -246,12 +250,12 @@ def _recommendations(run: dict[str, Any], tests: list[dict[str, Any]], findings:
     proven = [f for f in findings or [] if f.get("tier") == "proven"]
     if proven:
         recs.append(("bad", f"Fix {plural(len(proven), 'proven security issue')}",
-                     "The scan showed the harm itself. See Security findings for evidence and the recommended fix."))
+                     "The scan showed the harm itself. The security findings hold the evidence and the recommended fix."))
     healed = [t for t in tests if t.get("healed")]
     if healed:
         recs.append(("warn", f"Update {plural(len(healed), 'self-healed locator')}",
-                     "The tests passed only because a broken locator was repaired during the run. Review each heal under "
-                     "Self-healed tests; accepting it keeps the next run fast and certain."))
+                     "The tests passed only because a broken locator was repaired during the run. Review each heal; "
+                     "approving it keeps the next run fast and certain."))
     flaky = [t for t in tests if t.get("flaky")]
     if flaky:
         recs.append(("warn", f"Stabilise {plural(len(flaky), 'flaky test')}",
@@ -283,10 +287,10 @@ def _recommendations(run: dict[str, Any], tests: list[dict[str, Any]], findings:
     if s.get("render_only"):
         recs.append(("warn", f"Strengthen {plural(s['render_only'], 'test')} that only {'checks' if s['render_only'] == 1 else 'check'} a page opens",
                      "A test that cannot fail when its page breaks proves little. Add a check of what the page shows or does."))
-    if not recs:
+    if not recs and tests:
         recs.append(("ok", "Nothing to fix",
                      "Every test that counts passed, nothing regressed and the scan proved no issue. Keep the schedule running."))
-    return recs
+    return [{"level": level, "title": title, "detail": detail} for level, title, detail in recs]
 
 
 def render_html(report: dict[str, Any], *, generated_at: datetime | None = None, shared: bool = False) -> str:
@@ -365,8 +369,8 @@ def render_html(report: dict[str, Any], *, generated_at: datetime | None = None,
 
     # ── 3. Recommendations ──
     out.append("<h2 id='recommendations'>Recommendations</h2>")
-    for level, title, detail in _recommendations(run, tests, findings):
-        out.append(f"<div class='rec {level}'><b>{_e(title)}</b><span class='small'>{_e(detail)}</span></div>")
+    for rec in recommendations(run):
+        out.append(f"<div class='rec {rec['level']}'><b>{_e(rec['title'])}</b><span class='small'>{_e(rec['detail'])}</span></div>")
 
     # ── 4. Results by kind, coverage by page ──
     out.append("<h2 id='by-kind' class='pagebreak'>Results by kind of test</h2>"
