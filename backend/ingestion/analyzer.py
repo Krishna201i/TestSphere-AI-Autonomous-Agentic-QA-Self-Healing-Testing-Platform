@@ -459,7 +459,8 @@ _VERIFIES = re.compile(r"verify|check_?password|compare|bcrypt|argon|scrypt|pbkd
 # A password handed on to something that checks it (a service, a query); not len(), strip() ...
 _PASSES_PASSWORD = re.compile(r"\b(?!len\b|bool\b|str\b|print\b|if\b)\w+\s*\((?:[^()]*,\s*)?[\w.]*\bpassword\b\s*[,)]",
                               re.I)
-_GUESSABLE_TOKEN = re.compile(r"[\"']?(?:access_)?token[\"']?\s*[:=]\s*f?[\"'`][^\"'`\n]*\{[^}\n]*(?:hash\(|email|user(?:name)?\b|id\b)",
+# Bounded repeats: an open-ended pair backtracks for minutes on a crafted line ("token = f'{{{{...")
+_GUESSABLE_TOKEN = re.compile(r"[\"']?(?:access_)?token[\"']?\s*[:=]\s*f?[\"'`][^\"'`\n]{0,200}\{[^}\n]{0,100}(?:hash\(|email|user(?:name)?\b|id\b)",
                               re.I)
 # Anything that authenticates a request
 _REQUEST_AUTH = re.compile(r"Depends\(\s*\w*(?:auth|user|token|login|session|current)|Security\(|HTTPBearer|"
@@ -557,7 +558,7 @@ def _dependencies(root: Path) -> dict[str, list[str]]:
 
     gomod = root / "go.mod"
     if gomod.is_file():
-        for m in re.finditer(r"^\s*([\w./-]+\.[\w./-]+)\s+v", gomod.read_text(encoding="utf-8", errors="ignore"), re.M):
+        for m in re.finditer(r"^[ \t]*([\w/-]+\.[\w./-]+)[ \t]+v", gomod.read_text(encoding="utf-8", errors="ignore"), re.M):
             deps.setdefault("go", set()).add(m.group(1))
 
     pom = root / "pom.xml"

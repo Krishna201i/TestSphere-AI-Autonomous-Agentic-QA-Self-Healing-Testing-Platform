@@ -74,7 +74,7 @@ def pinned_packages(root: Path) -> list[dict[str, str]]:
                     add("PyPI", name.lower(), version[2:], lock)
 
     for mod in _files(root, "go.mod"):
-        for m in re.finditer(r"^\s*(?:require\s+)?([\w./-]+\.[\w./-]+)\s+(v[\w.+-]+)", _text(mod), re.M):
+        for m in re.finditer(r"^[ \t]*(?:require[ \t]+)?([\w/-]+\.[\w./-]+)[ \t]+(v[\w.+-]+)", _text(mod), re.M):
             add("Go", m.group(1), m.group(2), mod)
 
     return [{"ecosystem": e, "name": n, "version": v, "file": f}

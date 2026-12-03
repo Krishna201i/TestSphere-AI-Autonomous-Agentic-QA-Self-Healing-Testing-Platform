@@ -106,6 +106,20 @@ _REQUIRED = re.compile(r"(?:^|\s)required(?=[\s=/>]|$)", re.IGNORECASE)
 # Set in the browser on every control, link and heading a visitor cannot see
 HIDDEN_MARK = "data-ts-hidden"
 _HIDDEN = re.compile(rf"(?:^|\s){HIDDEN_MARK}(?=[\s=/>]|$)", re.IGNORECASE)
+# Tag patterns that stay linear on hostile pages: a tag's attributes stop at the
+# next "<" or ">" and nothing scans on to the end of the page, so a crafted page
+# cannot make the regex engine backtrack for minutes (one parse stalls the API).
+# shortcut: an attribute value holding a raw "<" hides its tag; parse with html.parser if that matters.
+_START_TAG = {tag: re.compile(rf"<{tag}\s([^<>]+)>", re.IGNORECASE) for tag in ("input", "img")} | {
+    tag: re.compile(rf"<{tag}\b([^<>]*)>", re.IGNORECASE) for tag in ("meta", "form")}
+_BUTTON = re.compile(r"<button\b([^<>]*)>((?:(?!</?button\b).)*)</button>", re.IGNORECASE | re.DOTALL)
+# The first href of the tag is the link (atomic: never retried at a later one)
+_LINK = re.compile(r"""<a(?>(\s[^<>]*?)\bhref=(["'])([^"'#<>]+)\2)([^<>]*)>""", re.IGNORECASE)
+_LINK_WITH_TEXT = re.compile(_LINK.pattern + r"((?:(?!</?a\b).)*)</a\s*>", re.IGNORECASE | re.DOTALL)
+_ANY_START_TAG = re.compile(r"<([a-zA-Z][a-zA-Z0-9-]*)\b([^<>]*)>")
+_CLOSE_OR_REOPEN = {tag: re.compile(rf"</{tag}\s*>|<{tag}\b", re.IGNORECASE) for tag in ("a", "button")}
+# A name starts only where no name character precedes it: one try per attribute, not one per character
+_ATTR = re.compile(r"""(?<![a-zA-Z0-9_:\-])([a-zA-Z0-9_:\-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
 _MARK_HIDDEN_JS = """(mark) => {
   let hidden = 0;
   for (const el of document.querySelectorAll('input,button,select,textarea,a[href],h1,h2,h3,img')) {
@@ -207,12 +221,10 @@ class URLAnalyzerService:
         page_title = title_match.group(1).strip() if title_match else f"{domain} Webpage"
         page_title = re.sub(r"\s+", " ", page_title)
 
-        meta_desc_match = re.search(
-            r"""<meta\s+[^>]*name=["']description["'][^>]*content=["'](.*?)["']""",
-            html,
-            re.IGNORECASE,
-        )
-        meta_desc = meta_desc_match.group(1).strip() if meta_desc_match else None
+        meta_desc = next((attrs.get("content", "").strip() or None
+                          for m in _START_TAG["meta"].finditer(html)
+                          if (attrs := cls._parse_tag_attrs(m.group(1))).get("name", "").lower() == "description"),
+                         None)
 
         # Client-rendered apps (React, Vue, ...) ship an almost empty HTML
         # shell; read the DOM a real browser builds instead.  With
@@ -413,7 +425,7 @@ class URLAnalyzerService:
         found: list[tuple[int, dict[str, Any]]] = []  # (position in the page, field)
         spans = cls._form_spans(html)
         universe = cls._element_universe(html)
-        raw_inputs = [(m.start(), m.group(1)) for m in re.finditer(r"<input\s+([^>]+)>", html, re.IGNORECASE)]
+        raw_inputs = [(m.start(), m.group(1)) for m in _START_TAG["input"].finditer(html)]
         for pos, tag in raw_inputs:
             if _HIDDEN.search(tag):
                 continue  # in a closed dialog, tab or menu: a test could not reach it
@@ -489,7 +501,7 @@ class URLAnalyzerService:
         spans = cls._form_spans(html)
         universe = cls._element_universe(html)
         # <button> tags
-        for match in re.finditer(r"<button\s*([^>]*)>(.*?)</button>", html, re.IGNORECASE | re.DOTALL):
+        for match in _BUTTON.finditer(html):
             attrs_str = match.group(1)
             if _HIDDEN.search(attrs_str):
                 continue
@@ -518,10 +530,10 @@ class URLAnalyzerService:
             })
 
         # <input type="submit"> tags
-        for match in re.finditer(r"""<input\s+[^>]*type=["'](?:submit|button)["'][^>]*>""", html, re.IGNORECASE):
-            if _HIDDEN.search(match.group(0)):
-                continue
+        for match in _START_TAG["input"].finditer(html):
             attrs = cls._parse_tag_attrs(match.group(0))
+            if attrs.get("type", "").lower() not in ("submit", "button") or _HIDDEN.search(match.group(0)):
+                continue
             value = attrs.get("value") or "Submit"
             elem_id = attrs.get("id")
             selector = best_unique(stable_candidates("input", attrs), universe) or "button"
@@ -539,7 +551,7 @@ class URLAnalyzerService:
     @classmethod
     def _extract_forms(cls, html: str) -> list[dict[str, Any]]:
         results = []
-        for match in re.finditer(r"<form\s*([^>]*)>", html, re.IGNORECASE):
+        for match in _START_TAG["form"].finditer(html):
             attrs = cls._parse_tag_attrs(match.group(1))
             action = attrs.get("action", "")
             method = attrs.get("method", "GET").upper()
@@ -554,7 +566,7 @@ class URLAnalyzerService:
 
     @classmethod
     def _extract_links(cls, html: str, domain: str) -> list[str]:
-        links = [m.group(2) for m in re.finditer(r"""<a(\s+[^>]*?)href=["']([^"'#]+)["'][^>]*>""", html, re.IGNORECASE)
+        links = [m.group(3) for m in _LINK.finditer(html)
                  if not _HIDDEN.search(m.group(0))]
         return list(dict.fromkeys(links))[:150]
 
@@ -565,8 +577,7 @@ class URLAnalyzerService:
         The selector keeps to visible matches (``:visible``): the same link is
         often also in a closed mobile menu, and the first match would be that one."""
         out: dict[str, dict[str, Any]] = {}
-        for m in re.finditer(r"""<a(\s+[^>]*?)href=(["'])([^"'#]+)\2([^>]*)>(.*?)</a\s*>""", html,
-                             re.IGNORECASE | re.DOTALL):
+        for m in _LINK_WITH_TEXT.finditer(html):
             attrs_text = m.group(1) + m.group(4)
             href = html_lib.unescape(m.group(3)).strip()
             if not href or _HIDDEN.search(attrs_text) or href in out:
@@ -598,7 +609,7 @@ class URLAnalyzerService:
     @classmethod
     def _extract_images(cls, html: str) -> list[dict[str, Any]]:
         results = []
-        for match in re.finditer(r"<img\s+([^>]+)>", html, re.IGNORECASE):
+        for match in _START_TAG["img"].finditer(html):
             attrs = cls._parse_tag_attrs(match.group(1))
             src = attrs.get("src", "")
             alt = attrs.get("alt")
@@ -618,7 +629,7 @@ class URLAnalyzerService:
         """Attributes of a start tag: double- or single-quoted (each may hold
         the other quote: aria-label="Don't save") or bare, entities decoded."""
         attrs = {}
-        for match in re.finditer(r"""([a-zA-Z0-9_:\-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", tag_str):
+        for match in _ATTR.finditer(tag_str):
             key = match.group(1).lower()
             val = next((g for g in match.groups()[1:] if g is not None), "")
             attrs.setdefault(key, html_lib.unescape(val))
@@ -630,12 +641,13 @@ class URLAnalyzerService:
         buttons and links: what a selector could match, to keep only selectors
         that match exactly one element."""
         out = []
-        for m in re.finditer(r"<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>", page):
+        for m in _ANY_START_TAG.finditer(page):
             tag = m.group(1).lower()
             text = ""
             if tag in ("button", "a"):
-                end = re.search(rf"</{tag}\s*>", page[m.end():], re.IGNORECASE)
-                inner = page[m.end(): m.end() + end.start()] if end else ""
+                # The text runs to the closing tag; another opening one first means this one was never closed
+                end = _CLOSE_OR_REOPEN[tag].search(page, m.end())
+                inner = page[m.end(): end.start()] if end and end.group(0).startswith("</") else ""
                 text = html_lib.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", inner)).strip())
             out.append((tag, cls._parse_tag_attrs(m.group(2)), text))
         return out

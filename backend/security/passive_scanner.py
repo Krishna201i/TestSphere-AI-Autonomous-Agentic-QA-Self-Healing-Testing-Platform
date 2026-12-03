@@ -443,10 +443,12 @@ _ERROR_SIGNATURES = [
     ("Python traceback", re.compile(r"Traceback \(most recent call last\):")),
     ("Django debug page", re.compile(r"You(?:&#x27;|&#39;|')re seeing this error because you have\s+<code>DEBUG = True")),
     ("Werkzeug debugger", re.compile(r"Werkzeug Debugger|The debugger caught an exception in your WSGI application")),
-    ("Java stack trace", re.compile(r"(?:Exception|Error)(?::[^\n<]*)?\s+at [\w$.]+\([\w$]+\.java:\d+\)")),
-    (".NET stack trace", re.compile(r"\[\w+(?:\.\w+)*Exception: .*?\]\s*(?:<[^>]+>\s*)*\s*\w+(?:\.\w+)+\(", re.DOTALL)),
+    # Bounded repeats keep these three linear on a hostile body (no backtracking across the whole page)
+    ("Java stack trace", re.compile(r"(?:Exception|Error)(?::[^\n<]{0,300})?\s{1,20}at [\w$.]{1,300}\([\w$]{1,200}\.java:\d+\)")),
+    (".NET stack trace", re.compile(r"\[\w+(?:\.\w+)*Exception: [^\]]{0,1000}\]\s*(?:<[^<>]{1,200}>\s*){0,20}\w+(?:\.\w+)+\(")),
     ("PHP error", re.compile(r"<b>(?:Fatal error|Parse error|Warning)</b>:\s.+? in <b>/[^<]+\.php</b> on line <b>\d+</b>")),
-    ("Node.js stack trace", re.compile(r"(?:Error|TypeError|ReferenceError): [^\n<]+\n\s+at .+? \((?:/|[A-Z]:\\\\).+?:\d+:\d+\)")),
+    ("Node.js stack trace", re.compile(
+        r"(?:Error|TypeError|ReferenceError): [^\n<]{1,500}\n\s{1,20}at [^\n(]{1,300} \((?:/|[A-Z]:\\\\)[^\n]{1,300}?:\d+:\d+\)")),
     ("Rails exception page", re.compile(r"Action Controller: Exception caught")),
 ]
 
