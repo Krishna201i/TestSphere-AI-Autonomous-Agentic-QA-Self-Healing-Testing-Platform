@@ -8,7 +8,7 @@ vi.mock('../services/api', () => {
   const empty = async () => [];
   return {
     approveFinding: empty, createApplication: empty, createProject: empty, getApplications: empty, getAudit: empty,
-    getBlueprint: empty, getDeployments: empty, getExecutionStats: async () => null, getFindings: empty,
+    getBlueprint: empty, getDeployments: empty, getExecutionStats: async () => null, getFindings: empty, getHeals: async () => ({ pending: 0 }),
     getPipelineRuns: empty, getSystem: async () => ({}), ingestCodebase: empty, listBlueprints: empty,
     getProjects: empty, getTestCases: empty, getTestExecutions: empty, planAndExecute: empty,
     probeHealth: async () => ({ ok: true, db: 'ok', ms: 1 }), retestFinding: empty, securityScan: empty,
