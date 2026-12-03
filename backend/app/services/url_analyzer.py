@@ -8,6 +8,7 @@ and autonomously synthesizes tailored test execution plans with real selectors.
 
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
 import logging
 import re
@@ -251,19 +252,10 @@ class URLAnalyzerService:
                     page_title = re.sub(r"\s+", " ", rendered_title.group(1).strip())
         page_title = html_lib.unescape(page_title)  # "Cost &amp; Performance" is "Cost & Performance"
 
-        # DOM Element Extraction
-        # Only markup a visitor can get: text inside scripts, styles and
-        # templates is not on the page (a script's '<input id="x">' string)
-        markup = visible_markup(html)
-        inputs = cls._extract_inputs(markup)
-        buttons = cls._extract_buttons(markup)
-        forms = cls._extract_forms(markup)
-        links = cls._extract_links(markup, domain)
-        link_details = cls._extract_link_details(markup)
-        headings = cls._extract_headings(markup)
-        images = cls._extract_images(markup)
-        lang_match = re.search(r"""<html\b[^>]*\blang=["']?([A-Za-z][\w-]*)""", html, re.IGNORECASE)
-        page_lang = lang_match.group(1) if lang_match else None
+        # DOM Element Extraction, off the event loop: parsing up to 2 MB of a
+        # stranger's markup must not hold up every other request meanwhile
+        inputs, buttons, forms, links, link_details, headings, images, page_lang = await asyncio.to_thread(
+            cls._extract_page, html, domain)
 
         # Audits & Health Scoring
         security_audit = cls._audit_security(normalized_url, headers, certificate_valid)
@@ -424,6 +416,18 @@ class URLAnalyzerService:
     def _form_at(spans: list[tuple[int, int]], pos: int) -> int | None:
         """The index of the form holding the element at *pos*, or None outside any form."""
         return next((i for i, (start, end) in enumerate(spans) if start <= pos < end), None)
+
+    @classmethod
+    def _extract_page(cls, html: str, domain: str) -> tuple[Any, ...]:
+        """Everything the analysis lists from a page's HTML.  Only markup a
+        visitor can get: text inside scripts, styles and templates is not on
+        the page (a script's '<input id="x">' string)."""
+        markup = visible_markup(html)
+        lang_match = re.search(r"""<html\b[^<>]*\blang=["']?([A-Za-z][\w-]*)""", html, re.IGNORECASE)
+        return (cls._extract_inputs(markup), cls._extract_buttons(markup), cls._extract_forms(markup),
+                cls._extract_links(markup, domain), cls._extract_link_details(markup),
+                cls._extract_headings(markup), cls._extract_images(markup),
+                lang_match.group(1) if lang_match else None)
 
     @classmethod
     def _extract_inputs(cls, html: str) -> list[dict[str, Any]]:
