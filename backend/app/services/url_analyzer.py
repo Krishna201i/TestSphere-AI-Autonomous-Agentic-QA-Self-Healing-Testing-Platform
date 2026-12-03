@@ -108,6 +108,12 @@ _REQUIRED = re.compile(r"(?:^|\s)required(?=[\s=/>]|$)", re.IGNORECASE)
 # Set in the browser on every control, link and heading a visitor cannot see
 HIDDEN_MARK = "data-ts-hidden"
 _HIDDEN = re.compile(rf"(?:^|\s){HIDDEN_MARK}(?=[\s=/>]|$)", re.IGNORECASE)
+# Between a goal's keyword and its value: "is", "=", ":" or a space, never
+# nothing ("x-Password-1" holds no "password" keyword with the value "-1")
+_SEP = r"(?:\s*(?:\bis\b|=|:)\s*|\s+)"
+# A quoted text right after one of those keywords is that keyword's value
+_VALUE_KEYWORD_BEFORE = re.compile(
+    rf"\b(?:pass(?:word)?|user ?name|user|login|e-?mail|confirm(?:ation)?|name){_SEP}$", re.IGNORECASE)
 # Tag patterns that stay linear on hostile pages: a tag's attributes stop at the
 # next "<" or ">" and nothing scans on to the end of the page, so a crafted page
 # cannot make the regex engine backtrack for minutes (one parse stalls the API).
@@ -771,35 +777,51 @@ class URLAnalyzerService:
         "username student and password Password123", "as standard_user with
         password secret_sauce", "add a todo called Buy milk", quoted text.
         """
-        text = re.sub(r"\b(?:https?://|www\.)\S+", " ", prompt or "")  # a URL is not "user / password"
+        # One scan, left to right in meaning: each value found is blanked out of
+        # *text* before the next keyword is looked for, so a keyword inside a
+        # value is never a keyword ("x-Password-1" is a password, not
+        # "password -1"; "type \"reset password\"" is a text, not a password).
+        def claim(m: re.Match[str], group: int = 1) -> str:
+            start, end = m.span(group)
+            return text[:start] + " " * (end - start) + text[end:]
+
+        # A URL is not "user / password"; one inside a value ("a-http://b") is the value's
+        text = re.sub(r"(?<!\S)(?:https?://|www\.)\S+", " ", prompt or "")
         values: dict[str, str] = {}
+        quoted = re.search(r"[\"“]([^\"”]{1,80})[\"”]", text)
+        if quoted and not _VALUE_KEYWORD_BEFORE.search(text[:quoted.start()]):
+            text = claim(quoted, 0)  # a quoted text is data: no keyword inside it counts
         # "with tomsmith / SuperSecret", "as demo / pw": not "open /account" (a path)
         pair = re.search(r"\b(?:with|as|using|credentials?:?)\s+([\w.@+-]+)\s*/\s*(\S+)", text, re.IGNORECASE) \
             or re.search(r"^\s*([\w.@+-]+)\s*/\s*(\S+)\s*$", text)
         if pair:
             values["username"], values["password"] = pair.group(1), pair.group(2).rstrip(".,;")
-        pw = re.search(r"\bpass(?:word)?\b\s*(?:is|=|:)?\s*[\"']?([^\s\"',;]+)", text, re.IGNORECASE)
-        if pw:
+            text = claim(pair, 1)
+            text = claim(pair, 2)
+        if pw := re.search(rf"\bpass(?:word)?\b{_SEP}[\"']?([^\s\"',;]+)", text, re.IGNORECASE):
             values["password"] = pw.group(1)
-        user = re.search(r"\b(?:user ?name|user|login|e-?mail)\s*(?:is|=|:)?\s*[\"']?([\w.@+-]+)", text, re.IGNORECASE) \
+            text = claim(pw)
+        user = re.search(rf"\b(?:user ?name|user|login|e-?mail){_SEP}[\"']?([\w.@+-]+)", text, re.IGNORECASE) \
             or re.search(r"\b(?:log ?in|sign ?in)\s+as\s+[\"']?([\w.@+-]+)", text, re.IGNORECASE) \
             or re.search(r"\bas\s+[\"']?([\w.@+-]+)\s+(?:with|and)\s+pass", text, re.IGNORECASE)
         if user and user.group(1).lower() not in ("and", "with", "password", "is"):
             values["username"] = user.group(1)
+            text = claim(user)
         if "username" not in values:
             # "log in with ann@example.com and password Secret-1": an email address is the user name
             email = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text)
             if email:
                 values["username"] = email.group(0)
+                text = claim(email, 0)
         # Sign-up values: "confirm Other-Pass-99", "name Ann Lee"
-        confirm = re.search(r"\bconfirm(?:ation)?(?:\s+(?:the\s+)?password)?\s*(?:is|=|:|with)?\s*[\"']?([^\s\"',;]+)",
+        confirm = re.search(rf"\bconfirm(?:ation)?(?:\s+(?:the\s+)?password)?(?:\s+with\s+|{_SEP})[\"']?([^\s\"',;]+)",
                             text, re.IGNORECASE)
         if confirm and confirm.group(1).lower() not in ("and", "the", "password"):
             values["confirm"] = confirm.group(1)
-        name = re.search(r"\b(?i:full\s+name|name)\s*(?:is|=|:)?\s*[\"']?([A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)*)", text)
+            text = claim(confirm)
+        name = re.search(rf"\b(?i:full\s+name|name){_SEP}[\"']?([A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)*)", text)
         if name:
             values["name"] = name.group(1)
-        quoted = re.search(r"[\"“]([^\"”]{1,80})[\"”]", text)
         called = re.search(r"\b(?:called|named|titled|search(?:es)? for|type)\s+(.+?)(?:\s+and\b|[.,;]|$)", text, re.IGNORECASE)
         if quoted:
             values["text"] = quoted.group(1)
