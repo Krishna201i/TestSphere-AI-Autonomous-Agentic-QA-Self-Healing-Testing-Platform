@@ -52,6 +52,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from .fetch import get_capped
 from .findings import (
     Finding,
     FindingSource,
@@ -604,14 +605,14 @@ class PassiveScanner:
         ) as http:
             for hop in range(self._max_redirects + 1):
                 try:
-                    response = await http.get(current, headers=headers)
+                    response = await get_capped(http, current, headers=headers)
                 except httpx.TimeoutException as exc:
                     if hop or not self._wake_timeout:
                         raise ScanError(f"Could not fetch {current}: {type(exc).__name__}") from exc
                     # A site on free hosting (Render, Railway, Heroku) sleeps when idle and
                     # takes up to a minute to answer its first request: wait for it once
                     try:
-                        response = await http.get(current, headers=headers, timeout=self._wake_timeout)
+                        response = await get_capped(http, current, headers=headers, timeout=self._wake_timeout)
                     except httpx.RequestError as again:
                         raise ScanError(
                             f"{current} did not answer within {self._wake_timeout:g} seconds. Sites on free "
@@ -649,7 +650,7 @@ class PassiveScanner:
             url = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
             try:
                 self.scope.check(url)
-                response = await http.get(url, headers={"User-Agent": USER_AGENT})
+                response = await get_capped(http, url, limit=20_000, headers={"User-Agent": USER_AGENT})
             except Exception as exc:  # noqa: BLE001 - out of scope, refused or unreachable: no finding
                 log.debug("Exposure probe %s skipped: %s", url, exc)
                 continue

@@ -1,6 +1,7 @@
 """Titles and headings the analyzer reads are the ones a visitor sees."""
 
-from types import SimpleNamespace
+
+import httpx
 
 from app.services import url_analyzer
 from app.services.url_analyzer import URLAnalyzerService
@@ -12,7 +13,7 @@ RENDERED = """<html><head><title>Sign in · Patient portal</title></head><body>
 
 async def test_a_client_rendered_page_reports_its_rendered_title_and_headings(monkeypatch):
     async def fetch(url, timeout, headers, wake=False):
-        return SimpleNamespace(status_code=200, url=url, text=SHELL, headers={"content-type": "text/html"}), True
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=SHELL, request=httpx.Request("GET", url)), True
 
     async def render(cls, url, *, mark_hidden=False, storage_state=None):
         return RENDERED, None, url

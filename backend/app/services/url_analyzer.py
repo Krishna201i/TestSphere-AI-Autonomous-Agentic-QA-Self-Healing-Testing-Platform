@@ -23,6 +23,7 @@ from app.netguard import PinnedTransport
 from app.reporting.summary import plural
 from app.services import auth_plan, form_checks, goal_plan
 from engine.locators import best_unique, css_string, stable_candidates
+from security.fetch import MAX_BODY_BYTES, get_capped
 
 logger = logging.getLogger("testsphere.analyzer")
 
@@ -59,17 +60,17 @@ async def get_verifying_first(url: str, *, timeout: float, headers: dict[str, st
     try:
         async with httpx.AsyncClient(transport=PinnedTransport(), **options) as client:
             try:
-                return await client.get(url, headers=headers), True
+                return await get_capped(client, url, headers=headers), True
             except httpx.TimeoutException:
                 if not wake:
                     raise
                 logger.info("%s did not answer in %ss; waiting up to %ss for it to wake", url, timeout, WAKE_TIMEOUT)
-                return await client.get(url, headers=headers, timeout=WAKE_TIMEOUT), True
+                return await get_capped(client, url, headers=headers, timeout=WAKE_TIMEOUT), True
     except httpx.ConnectError as exc:
         if not is_certificate_error(exc):
             raise
     async with httpx.AsyncClient(transport=PinnedTransport(verify=False), **options) as client:  # noqa: S501  # nosec B501 - reported as a finding
-        return await client.get(url, headers=headers), False
+        return await get_capped(client, url, headers=headers), False
 
 
 # How much of each kind the analysis lists (the coverage suite builds a test
@@ -198,6 +199,7 @@ class URLAnalyzerService:
         error_encountered: str | None = None
         certificate_valid: bool | None = None
         final_url = normalized_url  # where redirects ended
+        truncated = False  # the page was larger than MAX_BODY_BYTES: only its start was read
 
         try:
             res, certificate_valid = await get_verifying_first(
@@ -208,6 +210,7 @@ class URLAnalyzerService:
             status_code = res.status_code
             final_url = str(res.url)
             html = res.text
+            truncated = len(res.content) >= MAX_BODY_BYTES
             headers = dict(res.headers)
             if not certificate_valid:
                 logger.info("Analyzed %s despite an invalid TLS certificate", normalized_url)
@@ -239,7 +242,7 @@ class URLAnalyzerService:
             dom = await cls._render_in_browser(normalized_url, mark_hidden=settings.ANALYZE_VISIBILITY,
                                                storage_state=storage_state)
             if dom:
-                (html, hidden_controls, rendered_url), rendered = dom, True
+                (html, hidden_controls, rendered_url), rendered, truncated = dom, True, False
                 final_url = rendered_url or final_url
                 # The app's scripts often set the title ("Sign in · Patient portal"
                 # replacing the shell's "CareLink"); tests check the rendered one
@@ -306,6 +309,7 @@ class URLAnalyzerService:
             rendered=rendered,
             hidden_controls=hidden_controls,
             blocked=blocked,
+            truncated=truncated,
         )
 
         resolved_name = test_case_name or f"Live QA: {page_title[:40]}"
@@ -329,6 +333,7 @@ class URLAnalyzerService:
             "response_headers": {k.lower(): v[:300] for k, v in headers.items()
                                  if k.lower() in _REPORTED_HEADERS},
             "html_bytes": len(html),
+            "html_truncated": truncated,
             "elements_inventory": {
                 "inputs_count": len(inputs),
                 "buttons_count": len(buttons),
@@ -1067,6 +1072,7 @@ class URLAnalyzerService:
         rendered: bool = False,
         hidden_controls: int | None = None,
         blocked: str | None = None,
+        truncated: bool = False,
     ) -> list[dict[str, Any]]:
         """What this analysis actually did, in order.  Every line states a fact
         the analysis measured; nothing here claims a check that was not run
@@ -1086,6 +1092,8 @@ class URLAnalyzerService:
         found = f"Read {how}: {plural(buttons_count, 'button')}, {plural(inputs_count, 'input field')}, {plural(forms_count, 'form')}"
         if hidden_controls:
             found += f"; {plural(hidden_controls, 'control')} hidden from visitors left out"
+        if truncated:
+            found += f"; the page is over {MAX_BODY_BYTES // 1_000_000} MB, so only its first {MAX_BODY_BYTES // 1_000_000} MB was read"
         events.append({"event_type": "DOM_ELEMENTS_DISCOVERED", "message": found})
         events.append({"event_type": "HEALTH_AUDIT_COMPLETED",
                        "message": f"Header, accessibility and response-time checks scored {overall_score}/100"})

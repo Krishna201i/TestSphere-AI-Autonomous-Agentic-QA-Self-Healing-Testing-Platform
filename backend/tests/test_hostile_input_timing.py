@@ -1,8 +1,10 @@
 """Pages, responses and repository files come from outside: no crafted input
 may make a regex backtrack for long (one slow parse stalls the API for everyone)."""
 
+import gzip
 import time
-from types import SimpleNamespace
+import tracemalloc
+import zlib
 
 import httpx
 import pytest
@@ -11,6 +13,7 @@ from app.services import url_analyzer
 from app.services.url_analyzer import URLAnalyzerService
 from ingestion import analyzer as ingest
 from ingestion import vulns
+from security.fetch import MAX_BODY_BYTES, get_capped
 from security.passive_scanner import PageSnapshot, check_error_disclosure
 
 N = 100_000
@@ -43,7 +46,7 @@ HOSTILE_PAGES = {
 @pytest.mark.parametrize("page", HOSTILE_PAGES.values(), ids=HOSTILE_PAGES.keys())
 async def test_a_hostile_page_is_analyzed_quickly(monkeypatch, page):
     async def fetch(url, timeout, headers, wake=False):
-        return SimpleNamespace(status_code=200, url=url, text=page, headers={"content-type": "text/html"}), True
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=page, request=httpx.Request("GET", url)), True
 
     async def no_browser(cls, url, *, mark_hidden=False, storage_state=None):
         return None
@@ -122,3 +125,100 @@ def test_tags_are_still_extracted():
     assert [d["href"] for d in U._extract_link_details(page)] == ["/cart"]
     assert [i["src"] for i in U._extract_images(page)] == ["/logo.png"]
 
+
+
+# Bodies are read only up to a cap, measured after decompression
+
+
+def _client(handler):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+async def _over_the_wire(body: bytes):
+    """The body in 64 KB chunks, as a socket delivers it (bytes content is read in advance)."""
+    for i in range(0, len(body), 65_536):
+        yield body[i:i + 65_536]
+
+
+async def test_a_huge_body_is_cut_at_the_cap_and_not_downloaded_further():
+    sent = []
+
+    async def endless():
+        while True:
+            sent.append(1)
+            yield b"<p>" + b"x" * 65_536
+
+    seen = {}
+
+    def handler(request):
+        seen["accept-encoding"] = request.headers["accept-encoding"]
+        return httpx.Response(200, headers=[(b"Content-Type", b"text/html; charset=utf-8")], content=endless())
+
+    async with _client(handler) as client:
+        res = await get_capped(client, "https://big.example/", limit=1_000_000)
+    assert len(res.content) == 1_000_000 and res.text.startswith("<p>xxx")
+    assert len(sent) < 20  # stopped near 1 MB of an endless body
+    assert (res.status_code, str(res.url), res.headers["content-type"]) == (
+        200, "https://big.example/", "text/html; charset=utf-8")
+    assert (b"Content-Type", b"text/html; charset=utf-8") in res.headers.raw  # the site's own header case
+    assert seen["accept-encoding"] == "gzip, deflate"  # only encodings whose decoding can be bounded
+
+
+@pytest.mark.parametrize("wbits", [16 + zlib.MAX_WBITS, zlib.MAX_WBITS, -zlib.MAX_WBITS], ids=["gzip", "deflate", "raw deflate"])
+async def test_a_compression_bomb_never_expands_past_the_cap(wbits):
+    packer = zlib.compressobj(9, zlib.DEFLATED, wbits)
+    bomb = packer.compress(bytes(1) * 300_000_000) + packer.flush()  # 300 MB in about 300 KB
+    encoding = "gzip" if wbits > zlib.MAX_WBITS else "deflate"
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-encoding": encoding}, content=_over_the_wire(bomb))
+
+    tracemalloc.start()
+    try:
+        async with _client(handler) as client:
+            res = await get_capped(client, "https://bomb.example/", limit=1_000_000)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(res.content) == 1_000_000
+    assert peak < len(bomb) + 20_000_000  # the bomb itself plus a little; never the 300 MB
+
+
+async def test_an_encoding_it_did_not_offer_is_refused_not_decoded():
+    def handler(request):  # zstd: 6 KB can be 200 MB, and its decoder cannot be bounded
+        return httpx.Response(200, headers={"content-encoding": "zstd"}, content=b"any zstd frame")
+
+    async with _client(handler) as client:
+        with pytest.raises(httpx.DecodingError, match="zstd"):
+            await get_capped(client, "https://x.example/")
+
+
+async def test_a_small_gzip_page_reads_whole():
+    page = b"<html><title>Shop</title></html>"
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, content=_over_the_wire(gzip.compress(page)))
+
+    async with _client(handler) as client:
+        res = await get_capped(client, "https://shop.example/")
+    assert res.content == page and "content-encoding" not in res.headers
+
+
+async def test_the_analysis_says_when_a_page_was_cut_off(monkeypatch):
+    page = "<html><title>Big</title>" + "<p>filler</p>" * 200_000 + '<form action="/late"></form>'
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/html"}, content=_over_the_wire(page.encode()))
+
+    async def fetch(url, timeout, headers, wake=False):
+        async with _client(handler) as client:
+            return await get_capped(client, url, headers=headers), True
+
+    async def no_browser(cls, url, *, mark_hidden=False, storage_state=None):
+        return None
+
+    monkeypatch.setattr(url_analyzer, "get_verifying_first", fetch)
+    monkeypatch.setattr(URLAnalyzerService, "_render_in_browser", classmethod(no_browser))
+    result = await URLAnalyzerService.analyze_live_website("https://big.example/")
+    assert result["html_truncated"] is True and result["html_bytes"] == MAX_BODY_BYTES
+    assert any("only its first 2 MB was read" in e["message"] for e in result["events"])
