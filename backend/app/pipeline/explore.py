@@ -23,6 +23,7 @@ from app.config import settings
 from app.database.store import Record, Store
 from app.models import TEST_CASES, TEST_EXECUTIONS
 from app.models.test_execution import TestExecutionStatus
+from app.reporting.summary import plural
 from app.services.test_case_service import TestCaseService
 from app.services.url_analyzer import URLAnalyzerService
 
@@ -100,7 +101,7 @@ async def explored_test(db: Store, project: Record, application: Record, *, expl
     actions = sum(1 for st in result.steps
                   if str(st.get("action", "")).upper() not in ("NAVIGATE", "GOTO") and not
                   str(st.get("action", "")).upper().startswith("ASSERT"))
-    return row, (f"AI explorer recorded the goal in {actions} action(s) with {result.model_calls} model call(s) ({why}), "
+    return row, (f"AI explorer recorded the goal in {plural(actions, 'action')} with {plural(result.model_calls, 'model call')} ({why}), "
                  f"quarantined until you trust it")
 
 

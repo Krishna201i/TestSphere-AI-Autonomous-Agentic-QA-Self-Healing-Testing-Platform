@@ -36,6 +36,7 @@ from typing import Any
 from app.artifacts import get_artifact_store
 from app.database.store import Record, Store
 from app.models import TEST_EXECUTIONS
+from app.reporting.summary import plural
 
 GROUPS = [("smoke", "Smoke"), ("functional", "Goal scenario & forms"), ("explored", "AI-explored goal"),
           ("content", "Content"), ("elements", "Page elements"), ("validation", "Field validation"),
@@ -236,51 +237,51 @@ def _recommendations(run: dict[str, Any], tests: list[dict[str, Any]], findings:
     if failing:
         causes = Counter((t.get("diagnosis") or {}).get("label") for t in failing if t.get("diagnosis"))
         top = f" Most common cause: {causes.most_common(1)[0][0]} ({causes.most_common(1)[0][1]})." if causes else ""
-        recs.append(("bad", f"Fix {len(failing)} failing test(s)",
+        recs.append(("bad", f"Fix {plural(len(failing), 'failing test')}",
                      "They fail the run. Each is listed under Failures with its diagnosis, failing step and screenshot." + top))
     regressions = run.get("regressions") or []
     if regressions:
-        recs.append(("bad", f"Look at {len(regressions)} regression(s) first",
+        recs.append(("bad", f"Look at {plural(len(regressions), 'regression')} first",
                      "These passed in the previous run and fail now: the most likely sign of a change that broke something."))
     proven = [f for f in findings or [] if f.get("tier") == "proven"]
     if proven:
-        recs.append(("bad", f"Fix {len(proven)} proven security issue(s)",
+        recs.append(("bad", f"Fix {plural(len(proven), 'proven security issue')}",
                      "The scan showed the harm itself. See Security findings for evidence and the recommended fix."))
     healed = [t for t in tests if t.get("healed")]
     if healed:
-        recs.append(("warn", f"Update {len(healed)} self-healed locator(s)",
+        recs.append(("warn", f"Update {plural(len(healed), 'self-healed locator')}",
                      "The tests passed only because a broken locator was repaired during the run. Review each heal under "
                      "Self-healed tests; accepting it keeps the next run fast and certain."))
     flaky = [t for t in tests if t.get("flaky")]
     if flaky:
-        recs.append(("warn", f"Stabilise {len(flaky)} flaky test(s)",
+        recs.append(("warn", f"Stabilise {plural(len(flaky), 'flaky test')}",
                      "Their result keeps changing between runs: usually timing (content that loads late) or shared state."))
     quarantined = [t for t in tests if t.get("status") == "FAILED" and t.get("quarantined")]
     if quarantined:
-        recs.append(("warn", f"Review {len(quarantined)} quarantined failure(s)",
+        recs.append(("warn", f"Review {plural(len(quarantined), 'quarantined failure')}",
                      "They do not fail the run. Either the app has a problem the test found, or the test assumes too much; "
                      "fix one or the other, then release the test from quarantine."))
     hardening = [f for f in findings or [] if f.get("tier") == "hardening"]
     if hardening:
-        recs.append(("warn", f"Add {len(hardening)} missing defence(s)",
+        recs.append(("warn", f"Add {plural(len(hardening), 'missing defence')}",
                      "Missing security headers or cookie flags: no harm was shown, but each is a cheap layer of protection."))
     analysis = run.get("analysis") or {}
     pages = [p for p in [analysis.get("start"), *(analysis.get("pages") or [])] if p]
     slow = [p for p in pages if (p.get("latency_ms") or 0) > 1500]
     if slow:
-        recs.append(("warn", f"Speed up {len(slow)} slow page(s)",
+        recs.append(("warn", f"Speed up {plural(len(slow), 'slow page')}",
                      "First response over 1.5 s: " + ", ".join(f"{p.get('url')} ({p.get('latency_ms')} ms)" for p in slow[:4])))
     no_alt = sum(p.get("images_without_alt") or 0 for p in pages)
     if no_alt:
-        recs.append(("warn", f"Describe {no_alt} image(s) with alt text",
+        recs.append(("warn", f"Describe {plural(no_alt, 'image')} with alt text",
                      "Screen-reader users hear nothing (or the file name) for these images."))
     no_lang = [p.get("url") for p in pages if not p.get("lang")]
     if no_lang:
-        recs.append(("warn", f"Declare the language of {len(no_lang)} page(s)",
+        recs.append(("warn", f"Declare the language of {plural(len(no_lang), 'page')}",
                      "Add lang=\"…\" to <html> so screen readers use the right voice: " + ", ".join(map(str, no_lang[:4]))))
     s = run.get("summary") or {}
     if s.get("render_only"):
-        recs.append(("warn", f"Strengthen {s['render_only']} test(s) that only check a page opens",
+        recs.append(("warn", f"Strengthen {plural(s['render_only'], 'test')} that only {'checks' if s['render_only'] == 1 else 'check'} a page opens",
                      "A test that cannot fail when its page breaks proves little. Add a check of what the page shows or does."))
     if not recs:
         recs.append(("ok", "Nothing to fix",

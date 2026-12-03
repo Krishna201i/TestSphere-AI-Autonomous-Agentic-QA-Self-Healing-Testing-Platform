@@ -180,7 +180,7 @@ def test_full_run_chains_every_stage(fresh_store, stub_network, monkeypatch):
     assert "4 tests: 4 generated (4 new)" in plan["detail"]
     assert "GET /pricing (404)" in plan["detail"]  # unreachable page left out, and said so
     assert orch.ran == ["Smoke: Shop Login", "Scenario: log in", "Content: heading 'Welcome back'", "Linked page: /about"]
-    assert stage(run, "heal")["detail"].startswith("1 test(s) self-healed")
+    assert stage(run, "heal")["detail"].startswith("1 test self-healed")
     assert stage(run, "security")["status"] == "done"
     assert run["summary"]["total"] == 4 and run["summary"]["healed"] == 1
     # Missing headers are hardening suggestions: listed, never counted as security findings
@@ -264,6 +264,13 @@ def test_flaky_tests_ignore_steady_results():
     flipping = [[{"test_case_id": 1, "status": s}] for s in ("PASSED", "FAILED", "HEALED")]
     assert runner.flaky_tests(steady, [{"test_case_id": 1, "status": "FAILED"}]) == set()
     assert runner.flaky_tests(flipping, [{"test_case_id": 1, "status": "HEALED"}]) == {1}
+
+
+def test_a_test_healed_now_is_not_also_flaky():
+    # passed, broke when its selector changed, then passed again once healed: a heal, not a flaky test
+    history = [[{"test_case_id": 1, "status": s}] for s in ("PASSED", "FAILED")]
+    assert runner.flaky_tests(history, [{"test_case_id": 1, "status": "PASSED", "healed": True}]) == set()
+    assert runner.flaky_tests(history, [{"test_case_id": 1, "status": "PASSED"}]) == {1}
 
 
 def test_a_quarantined_failure_is_reported_but_does_not_fail_the_run(fresh_store, stub_network):
@@ -926,7 +933,7 @@ def test_each_run_replays_the_repositorys_playwright_tests(fresh_store, stub_net
     plan = stage(run, "plan")["detail"]
     assert "1 from the repository's Playwright tests" in plan
     assert "1 new, 0 updated from the repository's Playwright tests" in plan
-    assert "1 repository test(s) left out" in plan  # 'no check' has nothing that can fail
+    assert "1 repository test left out" in plan  # 'no check' has nothing that can fail
 
 
 def test_repository_tests_follow_the_repository(fresh_store, stub_network):
@@ -955,7 +962,7 @@ def test_repository_tests_follow_the_repository(fresh_store, stub_network):
     run = run_once(fresh_store, project, orch, scanner_for({"content-type": "text/html"}))
     assert repo_tests(fresh_store)[0]["retired"] is True
     assert not any("e2e/login.spec.ts" in name for name in orch.ran)
-    assert "retired 1 repository test(s) no longer in it" in stage(run, "plan")["detail"]
+    assert "retired 1 repository test no longer in it" in stage(run, "plan")["detail"]
 
 
 def test_a_blueprint_from_before_specs_were_read_changes_nothing(fresh_store, stub_network):

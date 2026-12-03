@@ -25,6 +25,8 @@ from typing import Any, TextIO
 
 import httpx
 
+from app.reporting.summary import plural
+
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "testsphere", "title": "TestSphere AI", "version": "0.1.0"}
 RUN_TIMEOUT_S = 900
@@ -105,7 +107,7 @@ def list_findings(client: httpx.Client, args: dict[str, Any]) -> str:
         return "No open security findings."
     order = ["critical", "high", "medium", "low", "info"]
     rows.sort(key=lambda f: order.index(f["severity"]) if f["severity"] in order else 9)
-    out = [f"{len(rows)} open finding(s):"]
+    out = [f"{plural(len(rows), 'open finding')}:"]
     for f in rows[:40]:
         out.append(f"- [{f['severity']}] {f['title']} ({f['check_id']}) on {f.get('component') or f.get('target_url')}"
                    + (f"\n    Fix: {f['recommendation']}" if f.get("recommendation") else ""))

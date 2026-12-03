@@ -73,7 +73,7 @@ def test_test_site_waits_and_reports_what_failed_and_what_was_not_tested(monkeyp
 
 def test_findings_dependencies_and_errors():
     error, text = call("list_findings", {})
-    assert not error and text.splitlines()[0] == "2 open finding(s):"
+    assert not error and text.splitlines()[0] == "2 open findings:"
     assert text.index("axios") < text.index("No CSP")  # most severe first
     error, text = call("scan_dependencies", {"repo": "https://github.com/a/b"})
     assert "1 of 10 pinned packages" in text and "fixed in 1.8.2" in text

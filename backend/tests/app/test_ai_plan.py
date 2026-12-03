@@ -76,14 +76,14 @@ def test_off_with_the_mock_model(monkeypatch):
 
 def test_the_plan_stage_quarantines_ai_tests(fresh_store, monkeypatch):
     async def fake_ai(analysis, prompt, frameworks=None, **_):
-        return ai_plan.to_suite_tests([LOGIN], analysis)[0], "AI planner added 1 test(s)"
+        return ai_plan.to_suite_tests([LOGIN], analysis)[0], "AI planner added 1 test"
 
     monkeypatch.setattr(ai_plan, "ai_tests", fake_ai)
     project = ProjectService.create_project(fresh_store, name="Shop", owner_uid="local-dev", app_url=URL)
     _, cases, detail = asyncio.run(runner._plan(fresh_store, project, ANALYSIS, None))
     ai = [c for c in cases if c["category"] == "ai"]
     assert len(ai) == 1 and ai[0]["quarantined"] is True
-    assert "AI planner added 1 test(s)" in detail
+    assert "AI planner added 1 test" in detail
     # a person un-quarantines it; the next plan keeps that decision
     fresh_store.update(TEST_CASES, ai[0]["id"], quarantined=False)
     _, cases, _ = asyncio.run(runner._plan(fresh_store, project, ANALYSIS, None))
@@ -93,7 +93,7 @@ def test_the_plan_stage_quarantines_ai_tests(fresh_store, monkeypatch):
                    [Assertion(type=AssertionType.URL_CONTAINS, expected="/account")])
 
     async def changed_ai(analysis, prompt, frameworks=None, **_):
-        return ai_plan.to_suite_tests([changed], analysis)[0], "AI planner added 1 test(s)"
+        return ai_plan.to_suite_tests([changed], analysis)[0], "AI planner added 1 test"
 
     monkeypatch.setattr(ai_plan, "ai_tests", changed_ai)
     _, cases, _ = asyncio.run(runner._plan(fresh_store, project, ANALYSIS, None))

@@ -21,6 +21,7 @@ from app.database.session import get_db
 from app.database.store import Record, Store
 from app.models import BLUEPRINTS
 from app.ratelimit import limit_runs
+from app.reporting.summary import plural
 from app.services.playwright_import import repo_specs
 from app.services.security_service import record_audit, save_scan
 from ingestion import (
@@ -111,7 +112,7 @@ def save_blueprint(
     record_audit(
         db, actor=actor, kind="ingest", level="warn" if summary["risks"] or vulnerable else "success", ref=str(row.id),
         message=f"Ingested {row.name}: {summary['files_total']} files, {summary['primary_language'] or 'no code'}, "
-                f"{summary['routes']} route(s), {summary['risks']} risk(s)"
+                f"{plural(summary['routes'], 'route')}, {plural(summary['risks'], 'risk')}"
                 + (f", {vulnerable} known-vulnerable dependency advisories" if vulnerable else ""),
         owner_uid=owner_uid,
     )

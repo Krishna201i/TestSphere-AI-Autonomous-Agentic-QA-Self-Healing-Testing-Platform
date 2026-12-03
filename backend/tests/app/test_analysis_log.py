@@ -25,7 +25,7 @@ def test_planned_steps_are_not_claimed_as_verified():
 
 def test_says_how_the_page_was_read_and_why_nothing_was_planned():
     text = messages(status_code=200, rendered=True, hidden_controls=3, blocked="a CAPTCHA blocks automated submits")
-    assert "real browser" in text and "3 control(s) hidden" in text
+    assert "real browser" in text and "3 controls hidden" in text
     assert "Interaction not planned: a CAPTCHA" in text
 
 

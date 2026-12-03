@@ -32,6 +32,7 @@ export default function ShareReport({ runId }) {
   }
 
   async function revoke(id) {
+    if (!window.confirm('Revoke this link? Anyone who has it can no longer open the report.')) return;
     setError(null);
     try {
       await revokeRunShare(id);

@@ -427,6 +427,7 @@ def test_run_page_explains_failures_summarises_the_run_and_shares_its_report(ser
     if os.getenv("E2E_SCREENSHOT_DIR"):
         page.screenshot(path=os.path.join(os.environ["E2E_SCREENSHOT_DIR"], "run-page.png"), full_page=True)
 
+    page.once("dialog", lambda d: d.accept())  # revoking asks first
     page.get_by_role("button", name="Revoke link 1").click()
     page.wait_for_selector("#share-url", state="detached")
     assert errors == []

@@ -38,6 +38,7 @@ export default function ApiTokens() {
   }
 
   async function revoke(row) {
+    if (!window.confirm(`Revoke the token "${row.name || row.id}"? Anything still using it stops working at once.`)) return;
     setError(null);
     try {
       await revokeApiToken(row.id);

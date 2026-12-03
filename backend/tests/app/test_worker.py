@@ -200,3 +200,30 @@ def test_health_reports_a_stalled_worker(fresh_store, worker_mode, monkeypatch):
     fresh_store.insert(PIPELINE_RUNS, status="running", project_id=run["project_id"])  # busy, not stalled
     assert body()["worker"] == "ok"
     health._queue_state["checked_at"] = 0.0
+
+
+def test_a_run_cancelled_while_the_worker_executes_it_stops_and_stays_cancelled(fresh_store, monkeypatch):
+    queue_run(fresh_store)
+    run = worker.claim_next(fresh_store, "w1")
+    reached, side_effects = [], []
+
+    async def fake_execute(state, *a, **k):
+        first = state.doc["stages"][0]["key"]
+        state.stage(first, "running")
+        runner.cancel_run(fresh_store, fresh_store.get(PIPELINE_RUNS, run["id"]))  # the API, in another process
+        state.stage(first, "done")  # the worker's next save notices
+        reached.append("after cancel")
+        state.save(status="passed")
+
+    async def record(*a, **k):
+        side_effects.append("notify")
+
+    monkeypatch.setattr(runner, "_execute", fake_execute)
+    monkeypatch.setattr(runner, "notify_run", record)
+    monkeypatch.setattr(runner, "report_commit_status", lambda *a, **k: side_effects.append("commit status"))
+    monkeypatch.setattr(runner, "_deploy_if_green", lambda *a, **k: side_effects.append("deploy"))
+
+    finished = asyncio.run(runner.execute_run(run["id"]))
+    assert finished["status"] == "cancelled"
+    assert (reached, side_effects) == ([], [])
+    assert finished["stages"][0]["status"] == "failed"  # closed by the cancel, not marked done

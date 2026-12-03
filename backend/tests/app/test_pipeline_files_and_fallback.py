@@ -100,7 +100,7 @@ def test_the_plan_checks_files_by_request_and_leaves_out_unserved_routes(fresh_s
     assert not any("fleet.csv" in n or "/health" in n for n in names)
     assert "GET /health (answers with the site's catch-all page: not served here)" in detail
     assert "1 file or data URL(s) answered fine" in detail and "/samples/fleet.csv" in detail
-    assert "3 control(s) hidden on load" in detail
+    assert "3 controls hidden on load" in detail
     assert {t["name"] for t in suite.page_tests(analysis)} == {"Smoke: App"}
 
 

@@ -55,7 +55,7 @@ from app.notify import notify_run
 from app.pipeline import ai_plan, coverage, explore, suite
 from app.pipeline.profile import profile_of
 from app.pipeline.profile import select as select_by_profile
-from app.reporting.summary import run_summary
+from app.reporting.summary import plural, run_summary
 from app.services import test_studio as studio
 from app.services.security_service import record_audit
 from app.services.test_case_service import TestCaseService
@@ -123,11 +123,11 @@ def active_run(db: Store, project_id: int) -> Record | None:
 
 
 def cancel_run(db: Store, run: Record) -> Record:
-    """Mark run cancelled in DB and cancel the asyncio Task if it is still running."""
-    state = _RunState(db, run)
-    state.end("Cancelled by user.")
-    db.update(PIPELINE_RUNS, run["id"], status="cancelled")
-    state.doc["status"] = "cancelled"
+    """Mark run cancelled in DB and cancel the asyncio Task if it is still running.
+    A run in another process (the worker) stops at its next save (``RunCancelled``)."""
+    db.update(PIPELINE_RUNS, run["id"], status="cancelled")  # first: from here on the run's own saves stop it
+    state = _RunState(db, {**run, "status": "cancelled"})
+    state.end("Cancelled by user.", status="cancelled")
     task = _run_tasks.pop(run["id"], None)
     if task and not task.done():
         task.cancel()
@@ -181,8 +181,8 @@ def recover_interrupted(db: Store) -> int:
 def end_interrupted(db: Store, run: Record, error: str) -> None:
     """Close a run that stopped part-way: its running stage failed, the rest
     were not run, and the project shows this run as its last."""
-    state = _RunState(db, run)
-    state.end(error)
+    with contextlib.suppress(RunCancelled):  # cancelled meanwhile: it is closed already
+        _RunState(db, run).end(error)
 
 
 
@@ -190,6 +190,10 @@ def end_interrupted(db: Store, run: Record, error: str) -> None:
 # ---------------------------------------------------------------------------
 # Executing a run
 # ---------------------------------------------------------------------------
+
+
+class RunCancelled(BaseException):  # noqa: N818 - like asyncio.CancelledError: not caught by `except Exception`
+    """The run was cancelled from another process while this one executed it."""
 
 
 class _RunState:
@@ -204,8 +208,14 @@ class _RunState:
         return self.doc["id"]
 
     def save(self, **changes: Any) -> None:
+        """Write *changes*; raises ``RunCancelled`` when someone else cancelled the run."""
+        # While running, the write lands only if the run is still running: a cancel can't be overwritten
+        if not self.db.update_if(PIPELINE_RUNS, self.id, "status", "running", **changes):
+            current = self.db.get(PIPELINE_RUNS, self.id) if self.doc.get("status") != "cancelled" else None
+            if current and current.get("status") == "cancelled":
+                raise RunCancelled
+            self.db.update(PIPELINE_RUNS, self.id, **changes)  # not running (queued, ended) or a lost race
         self.doc.update(changes)
-        self.db.update(PIPELINE_RUNS, self.id, **changes)
 
     def stage(self, key: str, status: str, detail: str | None = None) -> None:
         stages = [dict(s) for s in self.doc["stages"]]
@@ -227,7 +237,7 @@ class _RunState:
             if s["status"] == "pending":
                 self.stage(s["key"], "skipped", reason)
 
-    def end(self, error: str) -> None:
+    def end(self, error: str, status: str = "error") -> None:
         """End the run as an error: no stage is left running or pending, and
         the project's last-run status says so."""
         stages = [dict(s) for s in self.doc.get("stages") or []]
@@ -240,7 +250,7 @@ class _RunState:
                     s["status"], s["detail"] = "skipped", "Not run: the pipeline stopped early"
                 s["finished_at"] = stamp
                 s["started_at"] = s.get("started_at") or stamp
-        self.save(stages=stages, status="error", error=error, finished_at=now_iso())
+        self.save(stages=stages, status=status, error=error, finished_at=now_iso())
         project = self.db.get(PROJECTS, self.doc["project_id"])
         if project is not None:
             _finish_project(self.db, project, self)
@@ -258,11 +268,12 @@ async def execute_run(run_id: int, orchestrator: Any = None, scanner: Any = None
         state = _RunState(db, run)
         project = db.get(PROJECTS, run["project_id"])
         if project is None:
-            state.save(status="error", error="The project was deleted.", finished_at=now_iso())
+            with contextlib.suppress(RunCancelled):
+                state.save(status="error", error="The project was deleted.", finished_at=now_iso())
             return db.get(PIPELINE_RUNS, run_id)
-        state.save(status="running", started_at=now_iso())
-        budget = None
+        budget, cancelled = None, False
         try:
+            state.save(status="running", started_at=now_iso())
             with token_budget(settings.LLM_MAX_TOKENS_PER_RUN) as budget:
                 if settings.PIPELINE_SHARED_BROWSER:
                     from engine.browser import shared_browsers
@@ -272,21 +283,26 @@ async def execute_run(run_id: int, orchestrator: Any = None, scanner: Any = None
                         await _execute(state, project, orchestrator, scanner)
                 else:
                     await _execute(state, project, orchestrator, scanner)
+        except RunCancelled:
+            logger.info("Pipeline #%s stopped: cancelled", run_id)
+            cancelled = True
         except StoreUnavailableError as exc:
             logger.error("Pipeline #%s stopped: database unavailable: %s", run_id, exc)
-            try:
+            with contextlib.suppress(StoreUnavailableError, RunCancelled):
                 state.end(f"Database unavailable: {exc}")
-            except StoreUnavailableError:
-                pass
         except Exception as exc:  # keep the run's record honest instead of leaving it "running"
             logger.exception("Pipeline #%s crashed", run_id)
-            state.end(f"Internal error: {exc}")
+            with contextlib.suppress(RunCancelled):
+                state.end(f"Internal error: {exc}")
         if budget is not None and budget.calls:
             with contextlib.suppress(StoreUnavailableError):
-                state.save(llm_usage=budget.summary())
+                db.update(PIPELINE_RUNS, run_id, llm_usage=budget.summary())  # a cancelled run's spend too
         finished = db.get(PIPELINE_RUNS, run_id)
         try:
             current = db.get(PROJECTS, project["id"]) or project
+            if cancelled:  # no notification, commit status or deploy for a cancelled run
+                _start_pending_push(db, current)
+                return finished
             await notify_run(current, finished)
             await asyncio.to_thread(report_commit_status, db, current, finished)
             _deploy_if_green(db, current, finished)
@@ -433,9 +449,9 @@ async def _execute(state: _RunState, project: Record, orchestrator: Any, scanner
     if healed or unhealed:
         parts = []
         if healed:
-            parts.append(f"{len(healed)} test(s) self-healed: " + "; ".join(r["name"] for r in healed))
+            parts.append(f"{plural(len(healed), 'test')} self-healed: " + "; ".join(r["name"] for r in healed))
         if unhealed:
-            parts.append(f"{len(unhealed)} failure(s) could not be healed")
+            parts.append(f"{plural(len(unhealed), 'failure')} could not be healed")
         state.stage("heal", "done", " · ".join(parts))
     else:
         state.stage("heal", "done", "Nothing needed healing")
@@ -739,7 +755,7 @@ async def _plan(db: Store, project: Record, analysis: dict[str, Any],
                 # Sent elsewhere signed out (a protected page): check it stays that way
                 planned.append((page and suite.redirect_test(c, page)) or suite.render_test(c))
         if session:
-            sign_in_note = f"signed in while planning: {len(pages)} page(s) behind the login analyzed and covered"
+            sign_in_note = f"signed in while planning: {plural(len(pages), 'page')} behind the login analyzed and covered"
 
     # The AI planner sees every page analyzed above (not one that redirected
     # elsewhere), so its tests can be journeys across the site
@@ -814,28 +830,28 @@ async def _plan(db: Store, project: Record, analysis: dict[str, Any],
     detail = f"{len(generated) + len(saved)} tests: {len(generated)} generated ({created} new)"
     kept_cov = coverage.counts(t for t in planned if str(t.get("slug", "")).startswith("cov-"))
     if kept_cov:
-        detail += (f" · coverage of {1 + len(journey_pages)} page(s): "
+        detail += (f" · coverage of {plural(1 + len(journey_pages), 'page')}: "
                    + ", ".join(f"{n} {kind}" for kind, n in kept_cov.items()))
     if cut:
-        detail += f" · {cut} more planned test(s) left out (PIPELINE_MAX_TESTS={settings.PIPELINE_MAX_TESTS})"
+        detail += f" · {plural(cut, 'more planned test')} left out (PIPELINE_MAX_TESTS={settings.PIPELINE_MAX_TESTS})"
     if saved:
         detail += f", {len(saved)} saved" + (f" ({from_repo} from the repository's Playwright tests)" if from_repo else "")
     if repo_note:
         detail += f" · {repo_note}"
     if retired:
-        detail += f" · retired {retired} generated test(s) no longer planned"
+        detail += f" · retired {plural(retired, 'generated test')} no longer planned"
     if left_out:
-        detail += f" · left out {len(left_out)} page(s) that did not load: " + ", ".join(left_out[:4])
+        detail += f" · left out {plural(len(left_out), 'page')} that did not load: " + ", ".join(left_out[:4])
     if files:
         detail += (f" · {len(files)} file or data URL(s) answered fine (checked by request, not opened as pages): "
                    + ", ".join(c["label"] for c in files[:4]))
     hidden = (analysis.get("elements_inventory") or {}).get("hidden_controls")
     if hidden:
-        detail += f" · {hidden} control(s) hidden on load (in a dialog, tab or menu) were not tested"
+        detail += f" · {plural(hidden, 'control')} hidden on load (in a dialog, tab or menu) {'was' if hidden == 1 else 'were'} not tested"
     if sign_in_note:
         detail += f" · {sign_in_note}"
     if changing:
-        detail += f" · {changing} heading(s) that change between visits (A/B tests, rotating content) not checked"
+        detail += f" · {plural(changing, 'heading')} that {'changes' if changing == 1 else 'change'} between visits (A/B tests, rotating content) not checked"
     if ai_note:
         detail += f" · {ai_note}"
     if explore_note:
@@ -898,9 +914,9 @@ def _sync_repo_tests(db: Store, project: Record, application: Record, analysis: 
     if created or updated:
         parts.append(f"{created} new, {updated} updated from the repository's Playwright tests")
     if left_out:
-        parts.append(f"{left_out} repository test(s) left out (a step that cannot run here, or no check)")
+        parts.append(f"{plural(left_out, 'repository test')} left out (a step that cannot run here, or no check)")
     if retired:
-        parts.append(f"retired {retired} repository test(s) no longer in it")
+        parts.append(f"retired {plural(retired, 'repository test')} no longer in it")
     return " · ".join(parts) or None
 
 
@@ -1083,7 +1099,7 @@ async def _stage_acceptance(state: _RunState, test_cases: list[Record], results:
     if graduated:
         record_audit(state.db, actor=state.doc["actor"], kind="pipeline", ref=str(state.id),
                      owner_uid=state.doc.get("owner_uid"), level="success",
-                     message=f"Pipeline #{state.id}: {len(graduated)} test(s) left quarantine after failing on a "
+                     message=f"Pipeline #{state.id}: {plural(len(graduated), 'test')} left quarantine after failing on a "
                              f"broken page and passing {acceptance.TRUST_PASSES} runs in a row: "
                              + ", ".join(str(g.get('name')) for g in graduated[:5]))
     verdicts = {tc["id"]: (state.db.get(TEST_CASES, tc["id"]) or {}).get("acceptance") for tc in test_cases}
@@ -1101,7 +1117,7 @@ async def _stage_acceptance(state: _RunState, test_cases: list[Record], results:
     if graduated:
         stage = next((s for s in state.doc["stages"] if s["key"] == "execute"), None)
         if stage:
-            state.stage("execute", stage["status"], f"{stage.get('detail') or ''} · {len(graduated)} test(s) earned "
+            state.stage("execute", stage["status"], f"{stage.get('detail') or ''} · {plural(len(graduated), 'test')} earned "
                                                     "trust and now count toward the verdict")
 
 
@@ -1190,7 +1206,7 @@ async def _stage_security(state: _RunState, app_url: str, owner: str | None, sca
         if result.get("ai_triage"):
             detail += " · AI triage added"
     if skipped:
-        detail += f" · {skipped} page(s) could not be scanned"
+        detail += f" · {plural(skipped, 'page')} could not be scanned"
     if result["reopened"]:
         detail += f" · {len(result['reopened'])} reappeared"
     if refusal:
@@ -1221,13 +1237,16 @@ FLAKY_FLIPS = 2    # pass↔fail changes in that window that make a test flaky
 
 def flaky_tests(history: list[list[dict[str, Any]]], current: list[dict[str, Any]]) -> set[int]:
     """Test cases whose result flipped between pass and fail at least FLAKY_FLIPS
-    times over *history* (older runs' tests, oldest first) plus *current*."""
+    times over *history* (older runs' tests, oldest first) plus *current*.  A test
+    healed in *current* is left out: its broken locator explains the flips, and the
+    heal is what it is reported as."""
     outcomes: dict[int, list[bool]] = {}
     for tests in [*history, current]:
         for t in tests:
             outcomes.setdefault(t["test_case_id"], []).append(t["status"] != TestExecutionStatus.FAILED.value)
+    healed_now = {t["test_case_id"] for t in current if t.get("healed")}
     return {tc for tc, seq in outcomes.items()
-            if sum(1 for a, b in zip(seq, seq[1:], strict=False) if a != b) >= FLAKY_FLIPS}
+            if tc not in healed_now and sum(1 for a, b in zip(seq, seq[1:], strict=False) if a != b) >= FLAKY_FLIPS}
 
 
 async def _stage_unit(state: _RunState, project: Record, blueprint: dict[str, Any] | None) -> None:
@@ -1420,7 +1439,7 @@ async def _stage_fix(state: _RunState, project: Record, security: dict[str, Any]
         return
 
     if not built["files"]:
-        why = f"{len(built['manual'])} finding(s) need a change by hand" if built["manual"] else "no automatic fix applies"
+        why = f"{plural(len(built['manual']), 'finding')} {'needs' if len(built['manual']) == 1 else 'need'} a change by hand" if built["manual"] else "no automatic fix applies"
         state.stage("fix", "done", f"No code change proposed: {why}")
         state.save(fix_patch={"id": None, "fixes": 0, "files": 0, "manual": len(built["manual"]), "pull_request": None})
         return
@@ -1436,7 +1455,7 @@ async def _stage_fix(state: _RunState, project: Record, security: dict[str, Any]
             actor=state.doc["actor"], owner_uid=owner, run_id=state.id, project_id=project["id"])
         reused = False
     pr = row.get("pull_request")
-    detail = f"{len(built['applied'])} fix(es) in {len(built['files'])} file(s)"
+    detail = f"{plural(len(built['applied']), 'fix', 'fixes')} in {plural(len(built['files']), 'file')}"
     if pr:
         detail += f" · already proposed in pull request #{pr.get('number')}"
     else:
@@ -1507,7 +1526,7 @@ async def _stage_suite(state: _RunState, project: Record, test_cases: list[Recor
               "check_note": None} for path, content in sorted(changed.items())]
     record = {
         "commit": commit, "frameworks": ["playwright"], "files": files, "contents": changed,
-        "applied": [{"check_id": "SUITE", "how": f"{built['tests']} browser test(s) as Playwright files",
+        "applied": [{"check_id": "SUITE", "how": f"{plural(built['tests'], 'browser test')} as Playwright files",
                      "file": f"{suite_export.ROOT}/"}],
         "manual": [], "patch": "".join(f["diff"] for f in files),
     }
@@ -1516,8 +1535,8 @@ async def _stage_suite(state: _RunState, project: Record, test_cases: list[Recor
         actor=state.doc["actor"], owner_uid=project.get("owner_uid"), run_id=state.id, project_id=project["id"],
         kind="suite", suite={k: built[k] for k in ("tests", "verified", "groups", "workflow", "hash")})
     state.save(suite_patch={"id": row["id"], "tests": built["tests"], "pull_request": None})
-    _add_to_stage(state, "fix", "done", f"{built['tests']} trusted test(s) exported as Playwright files "
-                                        f"({len(changed)} file(s) to add or change), ready for a pull request")
+    _add_to_stage(state, "fix", "done", f"{plural(built['tests'], 'trusted test')} exported as Playwright files "
+                                        f"({plural(len(changed), 'file')} to add or change), ready for a pull request")
 
 
 async def _auto_pull_requests(state: _RunState, project: Record) -> None:
@@ -1613,8 +1632,8 @@ def _report(state: _RunState, project: Record, results: list[dict[str, Any]], se
     status = "failed" if failed or unit.get("status") == "failed" else "passed"
     state.stage("report", "done", f"{summary['passed']}/{summary['total']} passed"
                                   + (f" · repository tests failed ({unit.get('detail')})" if unit.get("status") == "failed" else "")
-                                  + (f" · {len(regressions)} regression(s)" if regressions else "")
-                                  + (f" · {summary['visual_changes']} visual change(s) to review"
+                                  + (f" · {plural(len(regressions), 'regression')}" if regressions else "")
+                                  + (f" · {plural(summary['visual_changes'], 'visual change')} to review"
                                      if summary["visual_changes"] else "")
                                   + (f" · compared with run #{previous['id']}" if previous else " · first run")
                                   + (f" · {line}" if (line := dbsource.summary_line(summary["database"])) else ""))
@@ -1626,7 +1645,7 @@ def _report(state: _RunState, project: Record, results: list[dict[str, Any]], se
         level="error" if regressions or failed else ("warn" if summary["healed"] else "success"),
         message=f"Pipeline #{state.id} for {project['name']}: {summary['passed']}/{summary['total']} passed"
                 + (f", {summary['healed']} healed" if summary["healed"] else "")
-                + (f", {len(regressions)} regression(s)" if regressions else ""),
+                + (f", {plural(len(regressions), 'regression')}" if regressions else ""),
     )
 
 

@@ -44,7 +44,7 @@ async def test_the_goal_is_recorded_once_quarantined_and_then_replayed(fresh_sto
     assert stored["generated_by"] == "explorer" and stored["prompt"] == GOAL
     assert [s["action"] for s in stored["steps"]] == ["NAVIGATE", "CLICK", "CLICK", "ASSERT_URL"]
     assert row["healing_targets"][0]["locator"] == "#menu"  # fallbacks for the healer
-    assert note.startswith("AI explorer recorded the goal in 2 action(s) with 3 model call(s) (no recording yet)")
+    assert note.startswith("AI explorer recorded the goal in 2 actions with 3 model calls (no recording yet)")
 
     # Next run: the recording replays, the model is not asked (a call would fail: no turns left)
     again, note = await explore.explored_test(fresh_store, project, app, explorer=GoalExplorer(ScriptedModel()))

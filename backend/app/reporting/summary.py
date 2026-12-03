@@ -16,8 +16,9 @@ GROUP_LABELS = {"smoke": "smoke", "functional": "goal scenario", "explored": "AI
 MAX_NAMED = 3
 
 
-def _plural(n: int, word: str) -> str:
-    return f"{n} {word}{'' if n == 1 else 's'}"
+def plural(n: int, word: str, many: str | None = None) -> str:
+    """"1 test", "3 tests" ("1 fix", "2 fixes" with *many*): a count with its noun in agreement."""
+    return f"{n} {word if n == 1 else many or word + 's'}"
 
 
 def _verb(n: int, one: str, many: str) -> str:
@@ -40,7 +41,7 @@ def run_summary(summary: dict[str, Any], results: list[dict[str, Any]], regressi
 
     head = f"All {total} tests passed." if passed == total else f"{passed} of {total} tests passed ({round(100 * passed / total)}%)."
     if summary.get("healed"):
-        head += f" {_plural(summary['healed'], 'test')} passed only after self-healing repaired a broken locator."
+        head += f" {plural(summary['healed'], 'test')} passed only after self-healing repaired a broken locator."
     lines.append(head)
     # What the passes prove: a pass only means something if the test fails when its page breaks
     verified, render_only = summary.get("verified") or 0, summary.get("render_only") or 0
@@ -48,7 +49,7 @@ def run_summary(summary: dict[str, Any], results: list[dict[str, Any]], regressi
         proof = (f"{verified} of the passing tests {_verb(verified, 'is', 'are')} proven to catch a break "
                  "(they failed on a deliberately broken copy of their page)")
         if render_only:
-            proof += f"; {_plural(render_only, 'test')} only {_verb(render_only, 'checks', 'check')} that a page opens"
+            proof += f"; {plural(render_only, 'test')} only {_verb(render_only, 'checks', 'check')} that a page opens"
         lines.append(proof + ".")
 
     previous = summary.get("previous_run_id")
@@ -57,13 +58,13 @@ def run_summary(summary: dict[str, Any], results: list[dict[str, Any]], regressi
         lines.append("This is the project's first run, so there is nothing to compare with yet.")
     elif tests_regressed:
         n = len(tests_regressed)
-        lines.append(f"{_plural(n, 'test')} passed in run #{previous} and {_verb(n, 'fails', 'fail')} now: "
+        lines.append(f"{plural(n, 'test')} passed in run #{previous} and {_verb(n, 'fails', 'fail')} now: "
                      f"{_names(tests_regressed)}.")
     else:
         lines.append(f"Nothing that passed in run #{previous} fails now.")
     reopened = [g for g in regressions if g.get("kind") == "security"]
     if reopened:
-        lines.append(f"{_plural(len(reopened), 'resolved security finding')} reopened: {_names(reopened)}.")
+        lines.append(f"{plural(len(reopened), 'resolved security finding')} reopened: {_names(reopened)}.")
 
     if failed:
         kinds = Counter((r.get("diagnosis") or {}).get("label") for r in failed if r.get("diagnosis"))
@@ -71,29 +72,29 @@ def run_summary(summary: dict[str, Any], results: list[dict[str, Any]], regressi
         if not counting:
             groups = Counter(GROUP_LABELS.get(r.get("category"), "saved") for r in failed)
             where = " and ".join(f"{n} {g}" for g, n in groups.most_common())
-            lines.append(f"{_plural(len(failed), 'test')} failed, all quarantined ({where}), so they do not fail the run.{cause}")
+            lines.append(f"{plural(len(failed), 'test')} failed, all quarantined ({where}), so they do not fail the run.{cause}")
         else:
             n = len(counting)
-            lines.append(f"{_plural(n, 'test')} failed and {_verb(n, 'fails', 'fail')} the run: {_names(counting)}.{cause}")
+            lines.append(f"{plural(n, 'test')} failed and {_verb(n, 'fails', 'fail')} the run: {_names(counting)}.{cause}")
             if len(failed) > len(counting):
-                lines.append(f"{_plural(len(failed) - len(counting), 'more quarantined test')} failed without counting.")
+                lines.append(f"{plural(len(failed) - len(counting), 'more quarantined test')} failed without counting.")
 
     extras = []
     if summary.get("flaky"):
-        extras.append(f"{_plural(summary['flaky'], 'test')} {_verb(summary['flaky'], 'is', 'are')} flaky "
+        extras.append(f"{plural(summary['flaky'], 'test')} {_verb(summary['flaky'], 'is', 'are')} flaky "
                       "(results keep changing between runs)")
     if summary.get("visual_changes"):
-        extras.append(f"{_plural(summary['visual_changes'], 'visual change')} to review")
+        extras.append(f"{plural(summary['visual_changes'], 'visual change')} to review")
     findings = summary.get("findings") or {}  # proven findings only
     serious = sum(findings.get(s, 0) for s in ("critical", "high"))
     if serious:
-        extras.append(f"{_plural(serious, 'proven critical or high security issue')}")
+        extras.append(f"{plural(serious, 'proven critical or high security issue')}")
     elif sum(findings.values()):
-        extras.append(_plural(sum(findings.values()), "proven security issue") + " of medium or low severity")
+        extras.append(plural(sum(findings.values()), "proven security issue") + " of medium or low severity")
     if summary.get("unconfirmed"):
-        extras.append(f"{_plural(summary['unconfirmed'], 'security signal')} to check by hand")
+        extras.append(f"{plural(summary['unconfirmed'], 'security signal')} to check by hand")
     if summary.get("hardening"):
-        extras.append(f"{_plural(summary['hardening'], 'hardening suggestion')} (missing defences, not counted)")
+        extras.append(f"{plural(summary['hardening'], 'hardening suggestion')} (missing defences, not counted)")
     if summary.get("goal_untested"):
         extras.append("parts of the written goal could not be turned into steps")
     if extras:

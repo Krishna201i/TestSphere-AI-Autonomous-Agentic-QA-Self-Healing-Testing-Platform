@@ -74,6 +74,7 @@ from app.orchestration.converters import (
     write_back_heals,
 )
 from app.reporting.diagnosis import diagnosis_of
+from app.reporting.summary import plural
 from engine.runner import run_test
 from engine.schemas import (
     EngineConfig,
@@ -544,7 +545,7 @@ class PlatformWorkflowOrchestrator:
             state = self.ai_orchestrator._add_event(
                 state,
                 WorkflowEventType.STATE_TRANSITION,
-                message=f"Executing test plan with {len(engine_plan.steps)} step(s) on browser engine",
+                message=f"Executing test plan with {plural(len(engine_plan.steps), 'step')} on browser engine",
                 metadata={"test_case_id": m1_test_case.test_id, "step_count": len(engine_plan.steps)},
             )
             self.ai_orchestrator._workflows[workflow_id] = state
@@ -616,7 +617,7 @@ class PlatformWorkflowOrchestrator:
                 error_msg = _first_error(engine_result, "Test execution failed")
                 tried = len(runs) - 1 - retries  # validation runs
                 if tried:
-                    error_msg += f" (self-healing tried {tried} replacement selector(s); none passed)"
+                    error_msg += f" (self-healing tried {plural(tried, 'replacement selector')}; none passed)"
 
         # A heal a reviewer rejected (it reached the wrong element) never passes a test
         blocked = rejected_heals(test_case)

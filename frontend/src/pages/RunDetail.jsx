@@ -72,14 +72,14 @@ export function Screenshot({ executionId, artifactKey, alt }) {
   return (
     <>
       <button type="button" className="shot" onClick={() => dialog.current?.showModal()} aria-label={`Enlarge: ${alt}`}>
-        <img src={url} alt={alt} />
+        <img src={url} alt={alt} loading="lazy" decoding="async" />
       </button>
       <dialog ref={dialog} className="lightbox" aria-label={alt} onClick={(e) => { if (e.target === dialog.current) dialog.current.close(); }}>
         <div className="lightbox-head">
           <span className="small">{alt}</span>
           <button type="button" className="icon-btn" onClick={() => dialog.current.close()} aria-label="Close"><X size={18} /></button>
         </div>
-        <img src={url} alt={alt} />
+        <img src={url} alt={alt} loading="lazy" decoding="async" />
       </dialog>
     </>
   );

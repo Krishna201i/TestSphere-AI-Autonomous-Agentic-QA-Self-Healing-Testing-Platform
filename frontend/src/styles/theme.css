@@ -244,6 +244,11 @@ legend { padding: 0 var(--s-1); }
 .scroll-y { max-height: 240px; overflow: auto; }
 .font-sans { font-family: var(--font); }
 .strong { font-weight: var(--fw-semibold); }
+/* Taps act at once: no wait for a double-tap zoom */
+button, a, input, select, textarea, label, [role="tab"] { touch-action: manipulation; }
+.skip-link { position: absolute; left: var(--s-4); top: -100px; z-index: 100; padding: var(--s-2) var(--s-3); background: var(--text); color: var(--bg); font-weight: var(--fw-semibold); }
+.skip-link:focus { top: var(--s-2); }
+main:focus { outline: none; }
 .visually-hidden {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -549,7 +554,7 @@ img.avatar { object-fit: cover; }
   flex: 1; min-width: 180px; height: var(--h-md);
   padding: 0 var(--s-3);
   border: 1px solid var(--border-strong); border-radius: var(--r-md);
-  background: var(--surface); font-size: var(--fs-base);
+  background: var(--surface); color: var(--text); font-size: var(--fs-base);
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 textarea.input { height: auto; min-height: calc(var(--h-md) * 3); padding: var(--s-2) var(--s-3); resize: vertical; line-height: 1.5; }

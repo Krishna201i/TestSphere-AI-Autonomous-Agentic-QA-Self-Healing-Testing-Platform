@@ -196,6 +196,10 @@ function Dashboard({ uid }) {
   return (
     <WorkspaceProvider uid={uid}>
       <div className="shell">
+        {/* A plain #main would change the hash route, so the link moves focus itself */}
+        <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>
+          Skip to content
+        </a>
         <div className="shell-bar">
           <Sidebar page={page} onNavigate={navigate} open={menuOpen} onClose={closeMenu} />
           <TopNav page={page} onNavigate={navigate} onMenu={() => setMenuOpen(true)} />
@@ -204,7 +208,7 @@ function Dashboard({ uid }) {
           <DatabaseBanner />
           <MockModelBanner />
           <AccountBanner />
-          <main>
+          <main id="main" tabIndex={-1}>
             <PageErrorBoundary key={page}>
               <Suspense fallback={<div className="empty" role="status">Loading…</div>}>
                 <View onNavigate={navigate} params={params} />

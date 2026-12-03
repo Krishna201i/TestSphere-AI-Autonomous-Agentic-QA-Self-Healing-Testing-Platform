@@ -121,7 +121,8 @@ export default function ActiveTargets({ onPick }) {
                       </button>
                     )}
                     <button type="button" className="btn btn-sm btn-ghost" disabled={busy === t.id}
-                      onClick={() => act(t.id, () => removeScanTarget(t.id), () => `Removed ${t.host}.`)}>
+                      onClick={() => window.confirm(`Remove ${t.host}? Active scans of it stop until you add and verify it again.`)
+                        && act(t.id, () => removeScanTarget(t.id), () => `Removed ${t.host}.`)}>
                       Remove
                     </button>
                   </span>

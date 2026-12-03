@@ -73,7 +73,7 @@ def test_message_names_failures_and_links_the_run(monkeypatch):
     assert "1/3 tests passed · 1 self-healed · 1 flaky" in text
     assert "• Login: Timeout waiting for #login" in text and "stack" not in text
     assert "• Legacy: Boom _(quarantined)_" in text
-    assert "1 regression(s) since run #11" in text
+    assert "1 regression since run #11" in text
     assert msg["blocks"][1]["elements"][0]["url"] == "https://testsphere.example/#/runs/12"
 
 

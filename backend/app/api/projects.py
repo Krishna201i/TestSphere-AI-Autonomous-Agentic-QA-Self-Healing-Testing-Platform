@@ -20,6 +20,7 @@ from app.database.session import get_db
 from app.database.store import Record, Store, now_iso
 from app.models import PROJECTS
 from app.ratelimit import limit_runs
+from app.reporting.summary import plural
 from app.secretbox import SecretBoxError, encrypt
 from app.services import domain_verify
 from app.services.project_service import PIPELINE_FIELDS, ProjectService
@@ -151,7 +152,7 @@ async def link_database(
     row = db.update(PROJECTS, project_id, db_url=sealed, database=schema["database"], db_schema=json.dumps(schema),
                     db_checked_at=now_iso())
     record_audit(db, actor=actor_for(user, "dev_active"), kind="database", ref=str(project_id), owner_uid=user.uid,
-                 message=f"Database {schema['database']} linked to {row['name']}: {len(schema['tables'])} table(s)")
+                 message=f"Database {schema['database']} linked to {row['name']}: {plural(len(schema['tables']), 'table')}")
     return _database_view(row)
 
 

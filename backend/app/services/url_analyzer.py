@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.netguard import PinnedTransport
+from app.reporting.summary import plural
 from app.services import auth_plan, form_checks, goal_plan
 from engine.locators import best_unique, css_string, stable_candidates
 
@@ -1070,9 +1071,9 @@ class URLAnalyzerService:
             "message": f"HTTP {status_code} {reason}".rstrip() + f" in {latency_ms}ms · title '{title[:45]}'",
         })
         how = "the DOM a real browser built after the page's scripts ran" if rendered else "the server's HTML"
-        found = f"Read {how}: {buttons_count} button(s), {inputs_count} input field(s), {forms_count} form(s)"
+        found = f"Read {how}: {plural(buttons_count, 'button')}, {plural(inputs_count, 'input field')}, {plural(forms_count, 'form')}"
         if hidden_controls:
-            found += f"; {hidden_controls} control(s) hidden from visitors left out"
+            found += f"; {plural(hidden_controls, 'control')} hidden from visitors left out"
         events.append({"event_type": "DOM_ELEMENTS_DISCOVERED", "message": found})
         events.append({"event_type": "HEALTH_AUDIT_COMPLETED",
                        "message": f"Header, accessibility and response-time checks scored {overall_score}/100"})
@@ -1081,7 +1082,7 @@ class URLAnalyzerService:
                            "message": f"Interaction not planned: {blocked}"})
         events.append({
             "event_type": "TEST_PLAN_GENERATED",
-            "message": (f"Planned {steps_count} step(s) from the elements found; they are checked against the "
+            "message": (f"Planned {plural(steps_count, 'step')} from the elements found; they are checked against the "
                         "live page only when the test runs") if steps_count else "No interaction steps could be planned",
         })
         return events

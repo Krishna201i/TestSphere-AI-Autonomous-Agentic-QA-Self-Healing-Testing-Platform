@@ -57,6 +57,7 @@ export default function Integrations() {
   }
 
   async function disconnect() {
+    if (!window.confirm('Disconnect GitHub? Private repositories and pull requests stop working until you connect it again.')) return;
     setBusy(true);
     setError(null);
     try {

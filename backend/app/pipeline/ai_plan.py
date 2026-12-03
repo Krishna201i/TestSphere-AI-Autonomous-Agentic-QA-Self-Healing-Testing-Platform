@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from app.config import settings
+from app.reporting.summary import plural
 
 logger = logging.getLogger("testsphere.ai_plan")
 
@@ -217,7 +218,7 @@ async def ai_tests(analysis: dict[str, Any], prompt: str | None, frameworks: lis
         logger.warning("AI planner skipped: %s", exc)
         return [], f"AI planner skipped ({type(exc).__name__}: {str(exc)[:120] or 'no answer'})"
     tests, dropped = to_suite_tests(list(plan.test_cases), analysis, pages)
-    note = f"AI planner added {len(tests)} test(s), quarantined until you trust them" if tests else "AI planner added no tests"
+    note = f"AI planner added {plural(len(tests), 'test')}, quarantined until you trust them" if tests else "AI planner added no tests"
     if dropped:
         note += f", dropped {dropped} that used elements not on their page or checked nothing a broken page would fail"
     return tests, note

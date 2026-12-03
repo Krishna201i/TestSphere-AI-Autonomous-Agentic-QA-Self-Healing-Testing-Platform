@@ -30,7 +30,7 @@ export default function EvidenceStrip({ run, limit = 6 }) {
           return (
             <li key={url} className={`evidence-item ${kind}`}>
               <a className="evidence-shot" href={`#/runs/${run.id}/${test.execution_id}`}>
-                <img src={url} alt={`Screenshot: ${name}`} />
+                <img src={url} alt={`Screenshot: ${name}`} loading="lazy" decoding="async" />
               </a>
               <p className="evidence-cap">
                 <ResultWord label={LABEL[kind]} /> {name}

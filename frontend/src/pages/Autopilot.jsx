@@ -131,6 +131,7 @@ function ActiveRun({ run, onOpen, onCancelled }) {
   const at = stages.findIndex((st) => st.status === 'running');
 
   async function cancel() {
+    if (!window.confirm(`Cancel run ${run.id}? Tests not run yet are skipped, and the run cannot be resumed.`)) return;
     setError(null);
     setCancelling(true);
     try {

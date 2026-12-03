@@ -28,6 +28,7 @@ from app.database.store import Record, Store
 from app.models import SCAN_TARGETS
 from app.netguard import BlockedTargetError, PinnedTransport
 from app.ratelimit import limit_runs
+from app.reporting.summary import plural
 from app.services import domain_verify
 from app.services import security_service as store
 from security import (
@@ -247,7 +248,7 @@ def scan_result(db: Store, scanner: PassiveScanner, snap, url: str, *, actor: st
 
     store.record_audit(
         db, actor=actor, kind="scan", level="warn" if findings else "success",
-        message=f"{'Active and passive' if active else 'Passive'} scan of {url}: {len(findings)} finding(s)",
+        message=f"{'Active and passive' if active else 'Passive'} scan of {url}: {plural(len(findings), 'finding')}",
         owner_uid=owner_uid,
     )
     for row in saved["resolved"]:

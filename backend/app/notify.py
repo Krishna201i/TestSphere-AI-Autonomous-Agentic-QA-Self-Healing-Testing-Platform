@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.config import settings
+from app.reporting.summary import plural
 
 logger = logging.getLogger("testsphere.notify")
 
@@ -85,7 +86,7 @@ def _summary_lines(project: dict[str, Any], run: dict[str, Any], icon: str, bold
         lines.append(f"• {t['name']}" + (f": {reason}" if reason else "") + (" _(quarantined)_" if t.get("quarantined") else ""))
     regressions = run.get("regressions") or []
     if regressions:
-        lines.append(f"{len(regressions)} regression(s) since run #{s.get('previous_run_id')}")
+        lines.append(f"{plural(len(regressions), 'regression')} since run #{s.get('previous_run_id')}")
     return lines
 
 
