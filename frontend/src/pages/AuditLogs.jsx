@@ -8,6 +8,9 @@ import Pager from '../components/Pager';
 
 // Shown first when present; any other kind the server records follows
 const COMMON_KINDS = ['scan', 'approval', 'retest', 'qa', 'pipeline', 'deploy', 'execution'];
+const KIND_LABEL = { all: 'All', scan: 'Scans', approval: 'Approvals', retest: 'Retests', qa: 'QA runs', pipeline: 'Runs',
+  deploy: 'Deploys', execution: 'Test results', heal: 'Heals', patch: 'Patches', ingest: 'Codebase', visual: 'Visual' };
+const kindLabel = (k) => KIND_LABEL[k] || k.charAt(0).toUpperCase() + k.slice(1);
 
 export default function AuditLogs({ params }) {
   const { audit, executions, testCases } = useWorkspace();
@@ -29,7 +32,7 @@ export default function AuditLogs({ params }) {
         at: e.completed_at || e.created_at,
         kind: 'execution',
         level: e.status === 'FAILED' ? 'error' : e.status === 'HEALED' ? 'warn' : e.status === 'PASSED' ? 'success' : 'info',
-        message: `Execution #${e.id} · ${nameOf(e.test_case_id)} → ${e.status}${e.error_message ? ` · ${e.error_message}` : ''}`,
+        message: `${nameOf(e.test_case_id)}: ${e.status.toLowerCase()}${e.error_message ? `. ${e.error_message}` : ''} (execution ${e.id})`,
       }));
     // QA runs started from the dashboard are already audited server-side
     const audited = new Set(audit.filter((a) => a.kind === 'qa' && a.ref).map((a) => `exec-${a.ref}`));
@@ -64,8 +67,8 @@ export default function AuditLogs({ params }) {
     <div className="page">
       <div className="page-title">
         <div>
-          <h1>Audit &amp; Logs</h1>
-          <p>Who approved what, every scan and retest, and every test execution — stored on the server, in one timeline.</p>
+          <h1>Audit log</h1>
+          <p>Who did what and when: approvals, scans, retests, runs and every test result, as the server recorded them.</p>
         </div>
         <button type="button" className="btn" onClick={exportJson} disabled={!shown.length}>Export JSON</button>
       </div>
@@ -78,7 +81,7 @@ export default function AuditLogs({ params }) {
           </div>
           <div className="tabs" role="tablist" aria-label="Filter by type">
             {kinds.map((k) => (
-              <button key={k} type="button" role="tab" aria-selected={kind === k} className={`tab ${kind === k ? 'active' : ''}`} onClick={() => setKind(k)}>{k}</button>
+              <button key={k} type="button" role="tab" aria-selected={kind === k} className={`tab ${kind === k ? 'active' : ''}`} onClick={() => setKind(k)}>{kindLabel(k)}</button>
             ))}
           </div>
         </div>
@@ -91,7 +94,7 @@ export default function AuditLogs({ params }) {
                   {toDate(e.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}<br />{toDate(e.at).toLocaleTimeString()}
                 </span>
                 <span className={`mark ${e.level}`} />
-                <span className="cell-wrap"><span className="kind">{e.kind}{e.actor ? ` · ${e.actor}` : ''}</span>{e.message}</span>
+                <span className="cell-wrap"><span className="kind">{kindLabel(e.kind)}{e.actor ? `, ${e.actor}` : ''}</span>{e.message}</span>
               </li>
             ))}
           </ul>

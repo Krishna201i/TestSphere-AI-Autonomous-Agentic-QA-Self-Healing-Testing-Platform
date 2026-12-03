@@ -1,15 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CheckCircle2, Circle, Copy, Database, Download, GitBranch, Loader2, ListChecks, MinusCircle, Play, RefreshCw, Rocket, ShieldCheck, Unplug, X, XCircle, Zap,
+  CheckCircle2, Circle, Copy, GitBranch, Loader2, MinusCircle, Play, RefreshCw, Rocket, Unplug, X, XCircle,
 } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import {
   cancelPipelineRun,
   deployProject,
   getDomainVerification,
-  getPipelineRun,
   getProjectDatabase,
-  getRunJunit,
   linkProjectDatabase,
   quickPipeline,
   rotateWebhookSecret,
@@ -19,14 +17,15 @@ import {
   verifyDomain,
   webhookUrl,
 } from '../services/api';
-import { ResultBadges, ResultDetail, RunSummary } from '../components/TestResult';
+import RunTrace from '../components/RunTrace';
+import { RunHeadline } from '../components/Verdict';
+import { STEPS } from './Home';
 import { SCHEDULES, timeAgo, timeUntil, urlError } from '../lib/derive';
-import { selectableRow } from '../lib/a11y';
 import { usePaged } from '../lib/usePaged';
 import Pager from '../components/Pager';
 
 export { SCHEDULES } from '../lib/derive';
-export const TRIGGER_LABEL = { manual: 'Manual', schedule: 'Scheduled', webhook: 'GitHub push' };
+export const TRIGGER_LABEL = { manual: 'By hand', schedule: 'On its schedule', webhook: 'GitHub push' };
 const ACTIVE = ['queued', 'running'];
 
 export function StageIcon({ status }) {
@@ -74,10 +73,10 @@ function QuickRun({ onStarted }) {
 
   return (
     <section className="card">
-      <div className="card-head"><h3>Run the whole pipeline</h3><span className="pill violet"><Zap size={14} /> One click</span></div>
+      <div className="card-head"><h3>Add a project</h3></div>
       <p className="card-sub">
-        Analyzes the page, plans a suite of tests, runs every one in a real browser, self-heals broken steps,
-        scans security headers and reports regressions — no manual steps. The URL becomes a project you can schedule below.
+        Give TestSphere your app&apos;s address. It reads the page, plans tests, runs each in a real browser, heals broken
+        steps and scans security headers. The app becomes a project you can run again, on a schedule or on every push.
       </p>
       <form className="form-row" onSubmit={onSubmit}>
         <label className="field wide">
@@ -124,127 +123,41 @@ function QuickRun({ onStarted }) {
   );
 }
 
-function RunDetail({ run, onOpen, onClear, onCancelled }) {
-  const testPage = usePaged(run?.tests, 10);
+/** A run in progress, as one line: what it is doing now, with a way to open or stop it. */
+function ActiveRun({ run, onOpen, onCancelled }) {
   const [cancelling, setCancelling] = useState(false);
-  const [cancelError, setCancelError] = useState(null);
+  const [error, setError] = useState(null);
+  const stages = run.stages || [];
+  const at = stages.findIndex((st) => st.status === 'running');
 
-  const isActive = run && ACTIVE.includes(run.status);
-
-  async function handleCancel() {
-    setCancelError(null);
+  async function cancel() {
+    setError(null);
     setCancelling(true);
     try {
       await cancelPipelineRun(run.id);
       onCancelled();
     } catch (err) {
-      setCancelError(err.message);
+      setError(err.message);
     } finally {
       setCancelling(false);
     }
   }
 
-  async function handleJunit() {
-    try {
-      const blob = await getRunJunit(run.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `testsphere-run-${run.id}.xml`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch { /* silent */ }
-  }
-
-  if (!run) {
-    return (
-      <section className="card">
-        <div className="card-head"><h3>Pipeline run</h3></div>
-        <div className="empty">No runs yet. Start one above, or turn on a schedule for a project.</div>
-      </section>
-    );
-  }
-  const s = run.summary;
   return (
-    <section className="card">
-      <div className="card-head">
-        <h3>Run #{run.id} · {run.project_name}</h3>
-        <span className="row"><RunStatus status={run.status} /> <span className="muted small">{TRIGGER_LABEL[run.trigger] || run.trigger}{run.trigger_detail ? ` · ${run.trigger_detail}` : ''} · {timeAgo(run.started_at || run.created_at)}</span></span>
-      </div>
+    <section className="run-sheet" aria-live="polite">
+      <p className="run-meta">
+        <Loader2 size={14} className="spin icon-inline" aria-hidden="true" />{' '}
+        Testing <b>{run.project_name}</b>
+        {at >= 0 ? `: step ${at + 1} of ${stages.length}, ${stages[at].label}` : ': waiting to start'}
+      </p>
+      <RunTrace steps={STEPS} run={run} />
       <div className="row">
-        <button type="button" className="btn btn-sm" onClick={() => onOpen(run.id)}>Open run: steps, screenshots and trace</button>
-        {s && (
-          <button type="button" className="btn btn-sm" onClick={handleJunit} title="Download JUnit XML for CI">
-            <Download size={13} /> JUnit XML
-          </button>
-        )}
-        {isActive && (
-          <button type="button" className="btn btn-sm bad-text" onClick={handleCancel} disabled={cancelling}>
-            <X size={13} /> {cancelling ? 'Cancelling…' : 'Cancel run'}
-          </button>
-        )}
-        <button type="button" className="btn btn-sm btn-ghost" onClick={onClear} title="Deselect this run">
-          <X size={13} /> Clear
+        <button type="button" className="btn btn-sm" onClick={() => onOpen(run.id)}>Open run {run.id}</button>
+        <button type="button" className="btn btn-sm btn-danger" onClick={cancel} disabled={cancelling}>
+          <X size={13} /> {cancelling ? 'Cancelling…' : 'Cancel run'}
         </button>
       </div>
-      {cancelError && <div className="error-text" role="alert">{cancelError}</div>}
-      {run.error && <div className="subbox small cell-wrap bad-text">{run.error}</div>}
-
-      <ol className="stage-list">
-        {run.stages.map((st) => (
-          <li key={st.key} className={`stage-item ${st.status}`}>
-            <StageIcon status={st.status} />
-            <div className="min-w-0">
-              <div className="stage-label">{st.label}</div>
-              {st.detail && <div className="small muted cell-wrap">{st.detail}</div>}
-            </div>
-          </li>
-        ))}
-      </ol>
-
-      {s && (
-        <div className="stat-tiles">
-          <div className="stat-tile"><div className="v">{s.passed}/{s.total}</div><div className="l">Tests passed</div></div>
-          <div className="stat-tile" title="Passing tests that failed on a deliberately broken copy of their page: the ones a pass actually means something for">
-            <div className="v">{s.verified ?? '—'}</div><div className="l">Proven to catch a break</div>
-          </div>
-          <div className="stat-tile"><div className="v">{s.failed}</div><div className="l">Failed</div></div>
-          <div className="stat-tile"><div className="v">{s.healed}</div><div className="l">Self-healed</div></div>
-          <div className="stat-tile"><div className="v">{s.findings ? Object.values(s.findings).reduce((a, b) => a + b, 0) : '—'}</div><div className="l">Proven security issues{s.hardening ? <span className="muted"> · {s.hardening} hardening</span> : null}</div></div>
-          <div className="stat-tile"><div className="v">{(run.regressions || []).length}</div><div className="l">Regressions</div></div>
-        </div>
-      )}
-
-      <RunSummary lines={s?.narrative} />
-
-      {(run.regressions || []).length > 0 && (
-        <div className="subbox">
-          <h4>Regressions since run #{s?.previous_run_id}</h4>
-          <ul className="plain-list">
-            {run.regressions.map((r, i) => (
-              <li key={i} className="small cell-wrap"><span className="sev high">{r.kind}</span> {r.name}: {r.was} → <b>{r.now}</b>{r.error ? ` — ${r.error.split('\n')[0]}` : ''}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {(run.tests || []).length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Test</th><th>Result</th><th>Details</th></tr></thead>
-            <tbody>
-              {testPage.items.map((t) => (
-                <tr key={t.execution_id} className="selectable" {...selectableRow(() => onOpen(run.id, t.execution_id), false)}>
-                  <td className="cell-name">{t.name}<div className="small muted">{t.category || 'saved'} · execution #{t.execution_id}</div></td>
-                  <td><ResultBadges test={t} /></td>
-                  <td className="small"><ResultDetail test={t} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <Pager paged={testPage} label="tests" />
-        </div>
-      )}
+      {error && <div className="error-text" role="alert">{error}</div>}
     </section>
   );
 }
@@ -367,7 +280,7 @@ function GenerationProfile({ project, onChanged }) {
 
   return (
     <form className="form-stack" onSubmit={save}>
-      <h4 className="section-title"><ListChecks size={14} className="icon-inline" /> Test generation</h4>
+      <h4 className="section-title">Test generation</h4>
       <ProfileFields profile={profile} onChange={setProfile} />
       <div><button type="submit" className="btn btn-sm" disabled={busy || profile.test_types.length === 0}>{busy ? 'Saving…' : 'Save'}</button></div>
       {saved && <div className="small" role="status">Saved. The next run generates tests this way.</div>}
@@ -407,7 +320,7 @@ function DomainVerification({ project }) {
   const verified = info?.verified_at && info.verified_host === info.host;
   return (
     <div className="form-stack">
-      <h4 className="section-title"><ShieldCheck size={14} className="icon-inline" /> Domain verification</h4>
+      <h4 className="section-title">Domain verification</h4>
       {verified ? (
         <div className="small">
           <span className="pill green">Verified</span>{' '}
@@ -467,7 +380,7 @@ function ProjectDatabase({ project, onChanged }) {
 
   return (
     <div className="form-stack">
-      <h4 className="section-title"><Database size={14} className="icon-inline" /> App database (read-only)</h4>
+      <h4 className="section-title">App database (read-only)</h4>
       {info?.connected ? (
         <>
           <div className="small">
@@ -546,6 +459,14 @@ function ProjectRow({ project, latest, onRun, onChanged, onDeployed }) {
     <>
       <tr>
         <td className="cell-wrap"><b>{project.name}</b><div className="small muted mono">{project.app_url || 'no app URL'}</div></td>
+        <td className="cell-wrap">
+          {latest ? (
+            <>
+              <div className="strong">{active ? 'Testing…' : <RunHeadline run={latest} />}</div>
+              <div className="small muted"><a href={`#/runs/${latest.id}`}>Run {latest.id}</a>, {timeAgo(latest.finished_at || latest.started_at || latest.created_at)}</div>
+            </>
+          ) : project.last_run_status ? <RunStatus status={project.last_run_status} /> : <span className="muted small">Never run</span>}
+        </td>
         <td>
           <select className="input select-sm" aria-label={`Schedule for ${project.name}`} value={project.schedule_minutes || ''} disabled={busy || !project.app_url}
             onChange={(e) => act(() => updateProject(project.id, { schedule_minutes: e.target.value ? Number(e.target.value) : null }))}>
@@ -553,7 +474,6 @@ function ProjectRow({ project, latest, onRun, onChanged, onDeployed }) {
           </select>
           {project.next_run_at && <div className="small muted">next run {timeUntil(project.next_run_at)}</div>}
         </td>
-        <td>{latest ? <RunStatus status={latest.status} /> : project.last_run_status ? <RunStatus status={project.last_run_status} /> : <span className="muted small">never run</span>}</td>
         <td className="text-right nowrap">
           <button type="button" className="btn btn-sm" onClick={() => setOpen(!open)} aria-expanded={open}>Settings</button>{' '}
           {project.deploy_hook_url && (
@@ -566,7 +486,7 @@ function ProjectRow({ project, latest, onRun, onChanged, onDeployed }) {
           )}
           <button type="button" className="btn btn-sm btn-primary" disabled={busy || active || !project.app_url}
             onClick={() => act(async () => onRun(await runProjectPipeline(project.id)))}>
-            <Play size={13} /> {active ? latest.status : 'Run now'}
+            <Play size={13} /> {active ? 'Running' : 'Run now'}
           </button>
         </td>
       </tr>
@@ -657,18 +577,7 @@ export default function Autopilot({ onNavigate }) {
   const { projects, refresh, system, pipelineRuns, refreshRuns, refreshDeployments } = useWorkspace();
   const runs = pipelineRuns || [];
   const projectPage = usePaged(projects, 8);
-  const runPage = usePaged(runs, 10);
-  const [selectedId, setSelectedId] = useState(null);
-  const [older, setOlder] = useState(null); // a run past the list's newest 40
-
-  // The list holds full records and is followed every 2 seconds while a run is active
-  const shownId = selectedId || runs[0]?.id || null;
-  const listed = runs.find((r) => r.id === shownId) || null;
-  useEffect(() => {
-    if (!shownId || listed) return;
-    getPipelineRun(shownId).then(setOlder).catch(() => setOlder(null));
-  }, [shownId, listed]);
-  const shown = listed || (older?.id === shownId ? older : null);
+  const running = runs.filter((r) => ACTIVE.includes(r.status));
 
   const latestByProject = useMemo(() => {
     const map = {};
@@ -676,38 +585,36 @@ export default function Autopilot({ onNavigate }) {
     return map;
   }, [runs]);
 
-  function started(run) {
-    setSelectedId(run.id);
+  function started() {
     refreshRuns();
     refresh();
   }
+  const openRun = (id) => onNavigate('runs', { tab: String(id) });
+  const add = <QuickRun onStarted={started} />;
 
   return (
     <div className="page">
       <div className="page-title">
         <div>
-          <h1>Autopilot</h1>
-          <p>One pipeline from URL to report: codebase ingestion → page analysis → test planning → execution → self-healing → security scan → regression report. Run it on demand, on a schedule, or on every GitHub push.</p>
+          <h1>Projects</h1>
+          <p>Each project is one app TestSphere tests. Run it now, on a schedule, or on every push to its repository.</p>
         </div>
+        {runs.length > 0 && <button type="button" className="link-btn" onClick={() => onNavigate('runs')}>All runs →</button>}
       </div>
 
-      <QuickRun onStarted={started} />
-      <RunDetail
-        run={shown}
-        onOpen={(id, exec) => onNavigate('runs', { tab: exec ? `${id}/${exec}` : String(id) })}
-        onClear={() => setSelectedId(null)}
-        onCancelled={() => { refreshRuns(); refresh(); }}
-      />
+      {running.map((r) => <ActiveRun key={r.id} run={r} onOpen={openRun} onCancelled={started} />)}
+
+      {projects.length === 0 && add}
 
       <section className="card">
-        <div className="card-head"><h3>Projects</h3><span className="muted small">{projects.length}</span></div>
+        <div className="card-head"><h3>Your projects</h3><span className="muted small">{projects.length}</span></div>
         {system?.scheduler && !system.scheduler.enabled && (
           <div className="hint">The scheduler is turned off on this server (SCHEDULER_ENABLED=false); schedules are saved but will not fire.</div>
         )}
-        {projects.length === 0 ? <div className="empty">No projects yet — run the pipeline on a URL above.</div> : (
+        {projects.length === 0 ? <div className="empty">No projects yet. Add one above with your app&apos;s address.</div> : (
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>Project</th><th>Schedule</th><th>Last run</th><th /></tr></thead>
+              <thead><tr><th>Project</th><th>Last run</th><th>Schedule</th><th /></tr></thead>
               <tbody>
                 {projectPage.items.map((p) => (
                   <ProjectRow key={p.id} project={p} latest={latestByProject[p.id]} onRun={started} onChanged={refresh}
@@ -720,29 +627,7 @@ export default function Autopilot({ onNavigate }) {
         <Pager paged={projectPage} label="projects" />
       </section>
 
-      <section className="card">
-        <div className="card-head"><h3>Run history</h3><span className="muted small">{runs.length}</span></div>
-        {runs.length === 0 ? <div className="empty">Nothing has run yet.</div> : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>Run</th><th>Project</th><th>Trigger</th><th>Status</th><th>Result</th><th>When</th></tr></thead>
-              <tbody>
-                {runPage.items.map((r) => (
-                  <tr key={r.id} className={`selectable ${r.id === shownId ? 'selected' : ''}`} {...selectableRow(() => setSelectedId(r.id), r.id === shownId)}>
-                    <td>#{r.id}</td>
-                    <td className="cell-wrap">{r.project_name}</td>
-                    <td className="small">{TRIGGER_LABEL[r.trigger] || r.trigger}</td>
-                    <td><RunStatus status={r.status} /></td>
-                    <td className="small">{r.summary ? `${r.summary.passed}/${r.summary.total} passed${r.regressions?.length ? ` · ${r.regressions.length} regression(s)` : ''}` : (r.error ? r.error.slice(0, 60) : '—')}</td>
-                    <td className="small muted">{timeAgo(r.finished_at || r.started_at || r.created_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <Pager paged={runPage} label="runs" />
-      </section>
+      {projects.length > 0 && add}
     </div>
   );
 }

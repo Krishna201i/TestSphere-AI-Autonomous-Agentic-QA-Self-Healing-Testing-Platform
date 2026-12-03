@@ -180,7 +180,8 @@ def describe_step(step: EngineStep) -> str:
         # Generated assertions carry a placeholder description; the locator says more
         generic = not step.target.description or step.target.description.lower().startswith("assertion target")
         target = step.target.primary_locator if generic else step.target.description
-    line = f"{verb} {target}".strip()
+    # A description written as an instruction ("Click the Add to cart button") already has its verb
+    line = target if target.lower().startswith(f"{verb.lower()} ") else f"{verb} {target}".strip()
     if action == "fill" and step.value:
         line += f" ({len(step.value)} characters)"  # never echo what was typed (it may be a password)
     elif action == "assert_text" and step.expected:

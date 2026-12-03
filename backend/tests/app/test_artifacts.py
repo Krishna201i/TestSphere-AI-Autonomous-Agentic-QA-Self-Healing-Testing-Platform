@@ -234,6 +234,9 @@ def test_step_descriptions_read_like_sentences_and_hide_typed_values():
     check = Step(step_id="d", action=ActionType.ASSERT_TEXT, expected="Welcome",
                  target=Target(description="Assertion target for element_contains_text", primary_locator="h1"))
     assert describe_step(check) == 'Check the text of h1 contains "Welcome"'
+    # A step written as an instruction is not given its verb twice
+    written = Step(step_id="e", action=ActionType.CLICK, target=Target(description="Click the Add to cart button", primary_locator="#add"))
+    assert describe_step(written) == "Click the Add to cart button"
 
 
 # ── S3 store (botocore Stubber: each call is checked against the S3 API) ──

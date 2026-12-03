@@ -56,7 +56,7 @@ export function PrivacyNotice() {
         <h3>See it</h3>
         <p>Everything stored about your work is visible in the dashboard; your profile is on the Profile page.</p>
         <h3>Correct it</h3>
-        <p>Edit your profile on the Profile page and project settings in Autopilot.</p>
+        <p>Edit your profile on the Profile page and project settings under Projects.</p>
         <h3>Erase it</h3>
         <p>Profile → <b>Delete account</b> removes all of your data and your sign-in account at once. Otherwise data is kept until you delete it.</p>
       </section>

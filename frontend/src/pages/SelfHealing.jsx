@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Check, X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { getHeals, reviewHeal } from '../services/api';
 import { pct, timeAgo } from '../lib/derive';
 import { usePaged } from '../lib/usePaged';
@@ -7,9 +7,24 @@ import Pager from '../components/Pager';
 import { Screenshot } from './RunDetail';
 
 const FILTERS = [['pending', 'To review'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All']];
-const STRATEGY = { ai_healer: 'AI healer', fingerprint: 'Fingerprint', fallback: 'Learned fallback', engine: 'Engine' };
+const COUNT = { pending: 'pending', approved: 'approved', rejected: 'rejected', all: 'total' };
+const STRATEGY = { ai_healer: 'the AI healer', fingerprint: 'its fingerprint', fallback: 'a learned fallback', engine: 'the engine' };
 
 const decisionOf = (h) => h.review?.decision || 'pending';
+// "fallback[1]" is the first learned fallback: people need only the kind
+const strategyOf = (h) => {
+  const kind = String(h.strategy || '').replace(/\[\d+\]$/, '');
+  return STRATEGY[kind] || kind;
+};
+const plural = (n, word) => `${n} ${n === 1 ? word : `${word}s`}`;
+
+/** "1 heal to review" or "All 4 heals reviewed": what the page asks of you. */
+function Headline({ data }) {
+  if (!data) return null;
+  if (data.pending) return <span className="healed-text">{plural(data.pending, 'heal')} to review</span>;
+  if (data.total) return <>All {plural(data.total, 'heal')} reviewed</>;
+  return 'Nothing has needed healing yet';
+}
 
 export default function SelfHealing() {
   const [data, setData] = useState(null);
@@ -48,22 +63,18 @@ export default function SelfHealing() {
         </div>
       </div>
 
-      <div className="kpi-row">
-        {[['Heals', data?.total], ['To review', data?.pending], ['Approved', data?.approved], ['Rejected', data?.rejected]].map(([label, n]) => (
-          <section key={label} className="kpi" aria-label={label}>
-            <span className="kpi-text">
-              <span className="kpi-label">{label}</span>
-              <span className="kpi-line"><span className="kpi-value">{n ?? '—'}</span></span>
-            </span>
-          </section>
-        ))}
-      </div>
+      {data && (
+        <div>
+          <p className="run-headline"><Headline data={data} /></p>
+          {data.total > 0 && <p className="run-meta">{plural(data.total, 'heal')} in all: {data.approved} approved, {data.rejected} rejected.</p>}
+        </div>
+      )}
 
       <section className="card">
         <div className="tabs" role="tablist" aria-label="Filter heals">
           {FILTERS.map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={filter === id} className={`tab ${filter === id ? 'active' : ''}`}
-              onClick={() => setFilter(id)}>{label}</button>
+              onClick={() => setFilter(id)}>{label}{data && <span className="tab-hint">{data[COUNT[id]]}</span>}</button>
           ))}
         </div>
         {error && <div className="alert-banner inline" role="alert">{error}</div>}
@@ -73,54 +84,44 @@ export default function SelfHealing() {
             {!data.total && 'When a page changes and a locator breaks, the repair shows up here for review.'}
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>Evidence</th><th>Test and step</th><th>Locator</th><th>How</th><th>Decision</th></tr></thead>
-              <tbody>
-                {paged.items.map((h) => (
-                  <tr key={h.key}>
-                    <td>{h.screenshot ? <div className="thumb"><Screenshot executionId={h.execution_id} artifactKey={h.screenshot} alt={`Healed step of ${h.test_name}`} /></div>
-                      : <span className="muted small">No screenshot</span>}</td>
-                    <td>
-                      <b>{h.test_name || `Test #${h.test_case_id}`}</b>
-                      {h.step && <div className="hint">{h.step}</div>}
-                      <div className="hint">{timeAgo(h.at)} · execution #{h.execution_id}</div>
-                    </td>
-                    <td>
-                      <span className="arrow-pair">
-                        <span className="mono small">{h.original}</span>
-                        <ArrowRight size={14} aria-label="healed to" />
-                        <span className="mono small">{h.selected}</span>
-                      </span>
-                      {h.written_back && <div className="hint">Written into the test</div>}
-                    </td>
-                    <td>
-                      {STRATEGY[h.strategy] || h.strategy}
-                      <div className="hint">confidence {pct(h.confidence, 0)}</div>
-                    </td>
-                    <td>
-                      {h.review ? (
-                        <div className="stack-sm">
-                          <span className={`pill ${h.review.decision === 'approved' ? 'green' : 'red'}`}>{h.review.decision}</span>
-                          <span className="hint">{h.review.by} · {timeAgo(h.review.at)}</span>
-                        </div>
-                      ) : null}
-                      <div className="row">
-                        {decisionOf(h) !== 'approved' && (
-                          <button type="button" className="btn btn-sm" disabled={busy === h.key} onClick={() => review(h, 'approve')}
-                            aria-label={`Approve heal of ${h.original}`}><Check size={14} /> Approve</button>
-                        )}
-                        {decisionOf(h) !== 'rejected' && (
-                          <button type="button" className="btn btn-sm btn-danger" disabled={busy === h.key} onClick={() => review(h, 'reject')}
-                            aria-label={`Reject heal of ${h.original}`}><X size={14} /> Reject</button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul className="heal-list">
+            {paged.items.map((h) => (
+              <li key={h.key} className="heal-row">
+                <div>
+                  {h.screenshot ? <Screenshot executionId={h.execution_id} artifactKey={h.screenshot} alt={`Healed step of ${h.test_name}`} />
+                    : <div className="shot-missing small muted">No screenshot: the AI healer repaired this one after the run</div>}
+                </div>
+                <div className="heal-body">
+                  <h3>{h.test_name || `Test ${h.test_case_id}`}</h3>
+                  {h.step && <p>{h.step}</p>}
+                  <p className="heal-diff">
+                    <code className="heal-old">{h.original}</code>
+                    <span aria-hidden="true">→</span><span className="visually-hidden">replaced by</span>
+                    <code className="heal-new">{h.selected}</code>
+                  </p>
+                  <p className="small muted">
+                    Found by {strategyOf(h)}, confidence {pct(h.confidence, 0)}.{h.written_back && ' Written into the test.'}
+                    {' '}{timeAgo(h.at)}, execution {h.execution_id}.
+                  </p>
+                  {h.review && (
+                    <p className={`small strong ${h.review.decision === 'approved' ? 'ok-text' : 'bad-text'}`}>
+                      {h.review.decision === 'approved' ? 'Approved' : 'Rejected'} by {h.review.by}, {timeAgo(h.review.at)}
+                    </p>
+                  )}
+                  <div className="row">
+                    {decisionOf(h) !== 'approved' && (
+                      <button type="button" className="btn btn-sm" disabled={busy === h.key} onClick={() => review(h, 'approve')}
+                        aria-label={`Approve heal of ${h.original}`}><Check size={14} /> Approve</button>
+                    )}
+                    {decisionOf(h) !== 'rejected' && (
+                      <button type="button" className="btn btn-sm btn-danger" disabled={busy === h.key} onClick={() => review(h, 'reject')}
+                        aria-label={`Reject heal of ${h.original}`}><X size={14} /> Reject</button>
+                    )}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
         <Pager paged={paged} label="heals" />
       </section>

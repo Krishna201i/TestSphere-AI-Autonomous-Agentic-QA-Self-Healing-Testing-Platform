@@ -4,7 +4,7 @@
  * the account until revoked; it is shown once, and only its hash is stored.
  */
 import React, { useEffect, useState } from 'react';
-import { Copy, KeyRound, Trash2 } from 'lucide-react';
+import { Copy, Trash2 } from 'lucide-react';
 import { createApiToken, getApiTokens, revokeApiToken } from '../services/api';
 import { timeAgo } from '../lib/derive';
 
@@ -51,7 +51,7 @@ export default function ApiTokens() {
   return (
     <section className="card" aria-labelledby="tokens-title">
       <div className="card-head">
-        <h3 id="tokens-title"><KeyRound size={18} aria-hidden="true" />API tokens</h3>
+        <h3 id="tokens-title">API tokens</h3>
       </div>
       <p className="card-sub">
         For coding agents and scripts, such as the TestSphere MCP server in Claude Code, Cursor or Antigravity: set the

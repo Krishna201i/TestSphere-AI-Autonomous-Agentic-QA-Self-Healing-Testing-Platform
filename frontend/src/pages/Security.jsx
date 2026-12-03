@@ -2,37 +2,34 @@ import React from 'react';
 import AttackerAgent from './AttackerAgent';
 import RemediationBridge from './RemediationBridge';
 import ValidationEngine from './ValidationEngine';
-import { useWorkspace } from '../state/Workspace';
 
-/** Find → fix → verify: the three security stages on one page. */
+/** Find → fix → verify, in the order a reader works through them. */
 export const SECURITY_TABS = [
-  { id: 'attacker', label: 'Attacker Agent', hint: 'Find', view: AttackerAgent },
-  { id: 'remediation', label: 'Remediation', hint: 'Fix', view: RemediationBridge },
-  { id: 'validation', label: 'Validation', hint: 'Verify', view: ValidationEngine },
+  { id: 'attacker', label: 'Findings', view: AttackerAgent },
+  { id: 'remediation', label: 'Fixes', view: RemediationBridge },
+  { id: 'validation', label: 'Retests and deploys', view: ValidationEngine },
 ];
 
 export default function Security({ onNavigate, params }) {
-  const { findings } = useWorkspace();
   const tab = SECURITY_TABS.find((t) => t.id === params?.tab) || SECURITY_TABS[0];
-  const counts = {
-    attacker: findings.filter((f) => f.status === 'open').length,
-    remediation: findings.filter((f) => f.status === 'open' && f.remediation && !f.approved_by).length,
-    validation: findings.filter((f) => f.approved_by && f.retest_result !== 'pass').length,
-  };
   const View = tab.view;
   return (
-    <>
-      <div className="subnav">
-        <div className="tabs" role="tablist" aria-label="Security stages">
-          {SECURITY_TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={t.id === tab.id}
-              className={`tab ${t.id === tab.id ? 'active' : ''}`} onClick={() => onNavigate('security', { tab: t.id })}>
-              <span className="tab-hint">{t.hint} ·</span> {t.label}{counts[t.id] ? ` (${counts[t.id]})` : ''}
-            </button>
-          ))}
+    <div className="page">
+      <div className="page-title">
+        <div>
+          <h1>Security</h1>
+          <p>What a scan found on your site, the fixes for it, and the retests that prove a fix worked.</p>
         </div>
       </div>
+      <div className="tabs" role="tablist" aria-label="Security">
+        {SECURITY_TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" aria-selected={t.id === tab.id}
+            className={`tab ${t.id === tab.id ? 'active' : ''}`} onClick={() => onNavigate('security', { tab: t.id })}>
+            {t.label}
+          </button>
+        ))}
+      </div>
       <View onNavigate={onNavigate} params={params} />
-    </>
+    </div>
   );
 }

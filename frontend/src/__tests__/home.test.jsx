@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
   cancelPipelineRun: vi.fn(async () => ({})),
   getIntegrations: vi.fn(async () => [{ provider: 'github', connected: false }]),
   getRunReportPdf: vi.fn(),
+  getTestExecution: vi.fn(async () => ({ steps: [] })),
+  getArtifact: vi.fn(),
 }));
 const ws = vi.hoisted(() => ({ current: null }));
 vi.mock('../services/api', () => api);
@@ -110,14 +112,14 @@ describe('Dashboard: a project and its run', () => {
     render(<Home onNavigate={onNavigate} />);
     await flush();
 
-    expect(screen.getByText('Needs attention · 1 of 5 tests failed')).toBeTruthy();
+    expect(screen.getByText('1 of 5 tests failed')).toBeTruthy();
     expect(screen.getByText('Fix proposal #21')).toBeTruthy();
     expect(screen.getByText('Fix proposal #22')).toBeTruthy();
     // Next steps: the fixes, GitHub (a GitHub repository, not connected), a schedule
     const next = screen.getByRole('heading', { name: 'Next steps' }).closest('section');
     expect(next.textContent).toContain('Review the proposed fixes');
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
-    expect(onNavigate).toHaveBeenCalledWith('integrations');
+    expect(onNavigate).toHaveBeenCalledWith('profile');
 
     fireEvent.click(screen.getByRole('button', { name: /Run again/ }));
     await flush();

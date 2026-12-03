@@ -169,8 +169,7 @@ export default function FixPatchCard({ targetUrl }) {
   return (
     <section className="card" aria-labelledby="patch-title">
       <div className="card-head">
-        <h3 id="patch-title"><FileDiff size={18} aria-hidden="true" />Fix patch for your code</h3>
-        <span className="pill violet">4 · Remediation</span>
+        <h3 id="patch-title">Fix patch for your code</h3>
       </div>
       <p className="card-sub">
         Turns the open findings for {hostOf(targetUrl) || 'this site'} into a patch against the repository: header middleware,
@@ -186,7 +185,7 @@ export default function FixPatchCard({ targetUrl }) {
           {busy ? 'Building patch…' : 'Generate patch'}
         </button>
       </form>
-      {!linked && !repo && <div className="hint">Link a repository to the site's project in Autopilot, or paste one here.</div>}
+      {!linked && !repo && <div className="hint">Link a repository to the site's project under Projects, or paste one here.</div>}
       {busy && <div className="hint">Cloning the repository and editing a temporary copy…</div>}
       {error && <div className="error-text" role="alert">{error}</div>}
       {latest && <PatchView patch={latest} onPullRequest={(pr) => setPatches((prev) => prev.map((p) => (p.id === latest.id ? { ...p, pull_request: pr } : p)))} />}
@@ -235,8 +234,7 @@ export function RunFixProposal({ patchId }) {
   return (
     <section className="card" aria-labelledby={titleId}>
       <div className="card-head">
-        <h3 id={titleId}><FileDiff size={18} aria-hidden="true" />{title}</h3>
-        <span className="pill violet">4 · Remediation</span>
+        <h3 id={titleId}>{title}</h3>
       </div>
       {error && <div className="error-text" role="alert">Could not load the proposed fixes: {error}</div>}
       {!patch && !error && <div className="hint">Loading the proposed fixes…</div>}

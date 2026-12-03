@@ -28,21 +28,15 @@ pytestmark = pytest.mark.skipif(not DIST.exists(), reason="dashboard not built (
 
 PAGES = [
     ("", "h1.home-title"),
-    ("overview", "h1.hero-title"),
-    ("autopilot", "h1:has-text('Autopilot')"),
-    ("runs", "h1:has-text('Test Runs')"),
-    ("agents", "h1:has-text('AI Agents')"),
+    ("autopilot", "h1:has-text('Projects')"),
+    ("runs", "h1:has-text('Runs')"),
     ("healing", "h1:has-text('Self-Healing')"),
-    ("integrations", "h1:has-text('Integrations')"),
-    ("schedules", "h1:has-text('Schedules')"),
     ("studio", "h1:has-text('Test Studio')"),
-    ("reports", "h1:has-text('Reports')"),
-    ("security/attacker", "h1:has-text('AI Attacker Agent')"),
-    ("security/remediation", "h1:has-text('Self-Healing Remediation Bridge')"),
-    ("security/validation", "h1:has-text('Validation Engine')"),
-    ("visualizer", "main"),
+    ("security/attacker", "[role=tab][aria-selected=true]:has-text('Findings')"),
+    ("security/remediation", "[role=tab][aria-selected=true]:has-text('Fixes')"),
+    ("security/validation", "[role=tab][aria-selected=true]:has-text('Retests and deploys')"),
     ("audit", "h1:has-text('Audit')"),
-    ("profile", "h1:has-text('Profile')"),
+    ("profile", "h1:has-text('Settings')"),
     ("privacy", "h1:has-text('Privacy')"),
 ]
 
@@ -207,8 +201,8 @@ def test_test_studio_review_is_accessible_and_fits_a_phone(server, browser, sche
 STAGE_KEYS = ["codebase", "analyze", "plan", "execute", "heal", "security", "unit", "fix", "report"]
 
 
-def test_loop_follows_a_running_pipeline(server, browser):
-    """The loop marks the running stage, the done ones before it, and shows the run in its hub."""
+def test_a_running_pipeline_shows_its_step_on_projects(server, browser):
+    """A running run is one line on Projects: which step it is on, the run's trace, and a way to stop it."""
     statuses = ["done", "done", "done", "running", "pending", "pending", "pending", "pending", "pending"]
     run = {"id": 7, "project_id": 1, "project_name": "Shop", "status": "running", "trigger": "manual",
            "created_at": "2026-10-24T10:00:00Z", "started_at": "2026-10-24T10:00:00Z", "finished_at": None,
@@ -216,24 +210,11 @@ def test_loop_follows_a_running_pipeline(server, browser):
            "summary": None, "tests": [], "regressions": []}
     page = browser.new_page(bypass_csp=True, viewport={"width": 1280, "height": 900})
     page.route("**/api/pipelines/runs?*", lambda r: r.fulfill(json=[run]))
-    # Dashboard: the running stage, the run and its agents
-    page.goto(f"{server}/#/overview")
-    page.wait_for_selector(".stage-card.running")
-    assert page.locator(".stage-card.running").count() == 1
-    assert "AI QA Agent" in page.locator(".stage-card.running").inner_text()
-    assert page.locator(".stage-card.done").count() >= 1
-    assert "Run #7" in page.locator("section.card:has(.stage-row)").inner_text()
-    assert page.locator(".live-card").get_by_text("Live run #7").count() == 1
-    agents = page.locator(".agent-list li")
-    assert "Active" in agents.filter(has_text="QA Execution Agent").inner_text()
-    # Pipeline page: the loop diagram
-    page.goto(f"{server}/#/visualizer")
-    page.wait_for_selector(".loop-node.running")
-    assert page.locator(".loop .loop-node.running").count() == 1
-    assert "AI QA Agent" in page.locator(".loop .loop-node.running").inner_text()
-    assert page.locator(".loop .loop-node.done").count() >= 1
-    assert "run #7" in page.locator(".loop .loop-hub").inner_text().lower()
-    assert page.locator(".loop .loop-token").count() == 1
+    page.goto(f"{server}/#/autopilot")
+    page.wait_for_selector(".run-sheet")
+    assert "Testing Shop: step 4 of 9, Execute" in page.locator(".run-sheet").inner_text()
+    assert page.locator(".run-sheet").get_by_role("button", name="Cancel run").count() == 1
+    assert page.locator(".run-sheet").get_by_role("button", name="Open run 7").count() == 1
     page.close()
 
 
@@ -273,7 +254,7 @@ def test_run_page_shows_steps_healing_and_screenshots(server, browser):
     assert "[data-testid=login]" in heal.inner_text() and "#login-btn" in heal.inner_text() and "87%" in heal.inner_text()
     page.wait_for_selector(".shot img")
     assert page.locator(".shot img").evaluate("img => img.complete && img.naturalWidth > 0")
-    assert page.locator(".status.FLAKY").count() >= 1
+    assert page.locator(".verdict-word.flaky").count() >= 1
     assert page.get_by_role("button", name="Trace").count() == 1
 
     page.add_script_tag(path=str(AXE))
@@ -319,7 +300,7 @@ def test_fix_patch_is_shown_as_a_reviewable_diff(server, browser):
     page.close()
 
 
-def test_deployments_show_steps_and_drive_loop_stage_6(server, browser):
+def test_deployments_show_their_steps(server, browser):
     steps = [{"key": "deploy", "label": "Deploy", "status": "done", "detail": "api.render.com accepted it (HTTP 200) · commit bbbbbbb"},
              {"key": "health", "label": "Health check", "status": "done", "detail": "Healthy 3 times in a row after the page changed (80 ms)"},
              {"key": "smoke", "label": "Smoke tests", "status": "failed", "detail": "0 of 1 passed: Smoke: Shop (Timeout)"},
@@ -342,13 +323,6 @@ def test_deployments_show_steps_and_drive_loop_stage_6(server, browser):
     violations = page.evaluate("tags => axe.run(document, {runOnly: {type: 'tag', values: tags}}).then(r => r.violations)", WCAG_AA)
     assert [f"{v['id']} {[n['target'] for n in v['nodes']]}" for v in violations] == []
 
-    page.goto(f"{server}/#/overview")
-    page.wait_for_selector(".stage-card")
-    assert "Rolled back" in page.locator(".stage-card").filter(has_text="Verified Deploy").inner_text()
-    page.goto(f"{server}/#/visualizer")
-    page.wait_for_selector(".loop .loop-node")
-    stage6 = page.locator(".loop .loop-node").filter(has_text="Verified Deploy")
-    assert "Rolled back" in stage6.inner_text()
     assert errors == []
     page.close()
 
@@ -359,7 +333,7 @@ def test_the_dashboard_runs_under_its_own_content_security_policy(server, browse
     violations: list[str] = []
     page.on("console", lambda m: violations.append(m.text) if "Content Security Policy" in m.text else None)
     page.on("pageerror", lambda e: violations.append(str(e)))
-    for route in ("", "autopilot", "runs", "healing", "reports", "security/remediation", "visualizer", "privacy"):
+    for route in ("", "autopilot", "runs", "healing", "security/remediation", "studio", "profile", "privacy"):
         page.goto(f"{server}/#/{route}")
         page.wait_for_timeout(800)
     assert "content-security-policy" in page.evaluate("() => fetch('/api/health').then(r => [...r.headers.keys()].join(','))")
@@ -393,86 +367,6 @@ def test_fix_patch_opens_a_pull_request(server, browser):
     assert link.get_attribute("href") == "https://github.com/acme/shop/pull/12"
     assert "bbbbbbb" in page.locator("#patch-title").locator("xpath=ancestor::section").inner_text()
     assert errors == []
-    page.close()
-
-
-def test_a_long_failure_does_not_squeeze_the_report_table(server, browser):
-    """A test's name stays readable and a long error shows its first lines, not the whole page text."""
-    # Older runs stored the page text escaped: a backslash and an n for each line break
-    page_text = r"Skip to main content\nCareLink\nECOSYSTEM\n" + "Portals and the mobile app share one backend. " * 80
-    tests = [
-        {"test_case_id": 1, "name": "Content: heading 'The Modern Operating System for National'", "category": "content",
-         "execution_id": 264, "status": "FAILED",
-         "error": f"assert_text failed: expected 'The Modern Operating System for National' in \"{page_text}\""},
-        {"test_case_id": 2, "name": "AI: Load Home Page", "category": "ai", "execution_id": 265, "status": "PASSED", "error": None},
-    ]
-    run = {"id": 12, "project_id": 1, "project_name": "CareLink", "status": "failed", "trigger": "manual",
-           "created_at": "2026-10-30T08:40:00Z", "started_at": "2026-10-30T08:40:00Z", "finished_at": "2026-10-30T08:45:00Z",
-           "stages": [{"key": k, "label": k.title(), "status": "done", "detail": None} for k in STAGE_KEYS],
-           "summary": {"total": 2, "passed": 1, "failed": 1}, "tests": tests, "regressions": []}
-    page = browser.new_page(bypass_csp=True, viewport={"width": 1440, "height": 900})
-    page.route("**/api/pipelines/runs?*", lambda r: r.fulfill(json=[run]))
-    page.goto(f"{server}/#/autopilot")
-    row = page.locator("tr", has_text="execution #264")
-    row.wait_for()
-    name_cell, error_cell = row.locator("td").nth(0), row.locator("td").nth(2)
-
-    assert name_cell.bounding_box()["width"] >= 200, "the name column is squeezed"
-    clamp = error_cell.locator(".cell-clamp")
-    line_height, shown, full = clamp.evaluate(
-        "e => [parseFloat(getComputedStyle(e).lineHeight), e.clientHeight, e.scrollHeight]")
-    assert shown <= line_height * 3 + 2, "the error is not cut to 3 lines"
-    assert full > shown, "the rest of a long error is hidden"
-    assert "\\n" not in error_cell.inner_text()  # old, escaped messages read as plain text
-    assert error_cell.locator(".cell-clamp").get_attribute("title").startswith("assert_text failed")  # full text on hover
-    if os.getenv("E2E_SCREENSHOT_DIR"):
-        page.locator(".table-wrap", has_text="execution #264").screenshot(path=os.path.join(os.environ["E2E_SCREENSHOT_DIR"], "report-table.png"))
-    page.close()
-
-
-def _report_run(run_id, finished, tests):
-    passed = sum(t["status"] == "PASSED" for t in tests)
-    return {"id": run_id, "project_id": 1, "project_name": "CareLink", "status": "failed" if passed < len(tests) else "passed",
-            "trigger": "manual", "created_at": finished, "started_at": finished, "finished_at": finished,
-            "stages": [{"key": k, "label": k.title(), "status": "done", "detail": None} for k in STAGE_KEYS],
-            "summary": {"total": len(tests), "passed": passed, "failed": len(tests) - passed, "healed": 0},
-            "tests": tests, "regressions": []}
-
-
-def test_reports_are_organised_by_run_and_test_type_with_details_for_every_test(server, browser):
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    latest = _report_run(31, now, [
-        {"test_case_id": 1, "name": "Smoke: CareLink", "category": "smoke", "execution_id": 308, "status": "PASSED",
-         "checks": ["Page title contains 'CareLink'", "Page shows the body"], "duration_ms": 1830},
-        {"test_case_id": 2, "name": "Linked page: /hospital/", "category": "link", "execution_id": 316, "status": "PASSED",
-         "duration_ms": 2400},  # an older result: no recorded checks
-        {"test_case_id": 3, "name": "AI: Navigate to Hospital Portal", "category": "ai", "execution_id": 312, "status": "FAILED",
-         "quarantined": True, "error": "assert_url failed: expected '/hospital/', got '/'", "duration_ms": 5200},
-    ])
-    older = _report_run(30, now, [
-        {"test_case_id": 1, "name": "Smoke: CareLink", "category": "smoke", "execution_id": 290, "status": "PASSED"}])
-    page = browser.new_page(bypass_csp=True, viewport={"width": 1280, "height": 900})
-    page.route("**/api/pipelines/runs?*", lambda r: r.fulfill(json=[latest, older]))
-    page.goto(f"{server}/#/reports")
-    run = page.locator("section.report-run", has_text="Run #31")
-    run.wait_for()
-
-    assert page.locator("section.report-run").count() == 2
-    assert "2/3 passed" in run.locator(".report-run-meta").inner_text()
-    groups = [t.split("\n")[0] for t in run.locator(".report-group-title").all_inner_texts()]
-    assert [g.split(" ")[0] for g in groups] == ["Smoke", "Linked", "AI-written"]  # report order, not run order
-    details = {r.locator("td").nth(0).inner_text().split("\n")[0]: r.locator("td").nth(2).inner_text()
-               for r in run.locator("tbody tr").all()}
-    assert details["Smoke: CareLink"].startswith("Page title contains 'CareLink' · Page shows the body") and "1.8 s" in details["Smoke: CareLink"]
-    assert details["Linked page: /hospital/"].startswith("Linked page loads with its title and heading")
-    assert details["AI: Navigate to Hospital Portal"].startswith("assert_url failed")
-    assert all(d.strip() not in ("", "—") for d in details.values()), "a test without details"
-
-    if os.getenv("E2E_SCREENSHOT_DIR"):
-        shots = os.environ["E2E_SCREENSHOT_DIR"]
-        run.screenshot(path=os.path.join(shots, "report-run.png"))
-        page.emulate_media(media="print")
-        page.pdf(path=os.path.join(shots, "report.pdf"), format="A4", print_background=True)
     page.close()
 
 
@@ -515,7 +409,9 @@ def test_run_page_explains_failures_summarises_the_run_and_shares_its_report(ser
     page.goto(f"{server}/#/runs/52/62")
     page.wait_for_selector(".diagnosis")
 
-    assert "Verdict: the app looks healthy" in page.locator(".run-summary").first.inner_text()
+    # A passed run with a quarantined failure is not "all passed"
+    assert page.locator(".run-headline").inner_text() == "1 of 2 tests passed"
+    assert "Nothing that passed in run #50 fails now." in page.locator(".run-summary").first.inner_text()
     why = page.locator(".diagnosis").inner_text()
     assert "Check did not hold" in why and "high confidence" in why and "/hospital/" in why and "Next step:" in why
     assert page.get_by_role("button", name="PDF report").count() == 1

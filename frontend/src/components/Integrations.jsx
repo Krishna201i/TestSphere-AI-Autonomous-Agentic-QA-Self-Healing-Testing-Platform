@@ -5,7 +5,7 @@
  * fine-grained token (limited to chosen repositories) instead.
  */
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, GitPullRequest, Github, KeyRound, Trash2, Unplug } from 'lucide-react';
+import { ExternalLink, Github, Trash2, Unplug } from 'lucide-react';
 import {
   connectGitHub, deleteGitCredential, disconnectGitHub, getGitCredentials, getIntegrations, saveGitCredential,
 } from '../services/api';
@@ -72,7 +72,7 @@ export default function Integrations() {
   return (
     <section className="card" aria-labelledby="integrations-title">
       <div className="card-head">
-        <h3 id="integrations-title"><GitPullRequest size={18} aria-hidden="true" />Integrations</h3>
+        <h3 id="integrations-title">Integrations</h3>
       </div>
       {!github && <div className="hint">Loading…</div>}
       {github?.connected && (
@@ -168,7 +168,7 @@ function GitCredentials() {
 
   return (
     <div className="stack-sm">
-      <h4 className="section-title mt-3"><KeyRound size={14} aria-hidden="true" /> Other Git hosts</h4>
+      <h4 className="section-title mt-3">Other Git hosts</h4>
       <p className="hint m-0">
         For private repositories on GitLab, Bitbucket or a self-hosted Git server: save an access token with read access
         for the host (with write access on gitlab.com or bitbucket.org, fix patches also open as merge or pull requests).

@@ -7,7 +7,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, Check, Download, ExternalLink, FileCode2, FileText, Image, Link2, ListTree, Search, ShieldOff, Shield, Wand2, X,
+  ArrowLeft, ArrowRight, Check, Download, ExternalLink, FileCode2, FileText, Link2, Search, ShieldOff, Shield, Wand2, X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import {
@@ -22,19 +22,19 @@ import { RunFixProposal } from '../components/FixPatch';
 import RepositoryTests from '../components/RepositoryTests';
 import Pager from '../components/Pager';
 import { usePaged } from '../lib/usePaged';
-import { RunStatus } from './Autopilot';
+import RunTrace from '../components/RunTrace';
+import { ResultWord, RunHeadline } from '../components/Verdict';
+import { STEPS } from './Home';
 import {
   KindTable, PageAudit, PageTable, Recommendations, ResultBar, ResultLegend, SecurityFindings, StageTimeline, TimingCard,
 } from '../components/RunInsights';
 import { KINDS, auditedPages, duration, filterTests, kindLabel, kindOf, tally } from '../lib/runInsights';
 
 const ACTIVE = ['queued', 'running'];
-const TRIGGER_LABEL = { manual: 'Manual', schedule: 'Scheduled', webhook: 'GitHub push' };
+const TRIGGER_LABEL = { manual: 'Started by hand', schedule: 'Started on its schedule', webhook: 'Started by a GitHub push' };
 const STEP_STATUS = { passed: 'PASSED', failed: 'FAILED', healed: 'HEALED', skipped: 'PENDING' };
 const PAGE_SIZE = 50;
 const RESULTS = [['all', 'All'], ['failed', 'Failed'], ['passed', 'Passed'], ['healed', 'Healed'], ['quarantined', 'Quarantined']];
-const SECTIONS = [['run-overview', 'Overview'], ['run-tests', 'Tests'], ['run-pages', 'Pages'], ['run-security', 'Security'],
-  ['run-timing', 'Timing'], ['run-stages', 'Stages']];
 
 /** "12.3k" tokens the run's model calls used, of the budget when there is one. */
 export function aiTokens(usage) {
@@ -135,7 +135,7 @@ function VisualCheck({ executionId, visual, onAccepted }) {
   const share = visual.ratio != null ? `${(visual.ratio * 100).toFixed(1)}% of the pixels` : null;
   return (
     <div className="stack-sm">
-      <h4 className="section-title mt-3"><Image size={14} aria-hidden="true" /> Visual check</h4>
+      <h4 className="section-title mt-3">Visual check</h4>
       <div className="row small">
         {visual.changed
           ? <span className="status FAILED">Changed</span>
@@ -199,11 +199,11 @@ function ExecutionDetail({ test, onQuarantine, onVisualAccepted }) {
     <section className="card" aria-labelledby="exec-title">
       <div className="card-head">
         <h3 id="exec-title">{test.name}</h3>
-        <span className={`status ${testLabel(test)}`}>{testLabel(test)}</span>
+        <ResultWord label={testLabel(test)} />
       </div>
       <div className="row small">
-        <span className="muted">Execution #{test.execution_id}{ex?.duration_ms != null ? ` · ${(ex.duration_ms / 1000).toFixed(1)} s` : ''}</span>
-        {test.flaky && <span className="status FLAKY" title="Its result flipped between pass and fail at least twice in recent runs">Flaky</span>}
+        <span className="muted">Execution {test.execution_id}{ex?.duration_ms != null ? `, ${(ex.duration_ms / 1000).toFixed(1)} s` : ''}</span>
+        {test.flaky && <ResultWord label="FLAKY" title="Its result flipped between pass and fail at least twice in recent runs" />}
         {test.quarantined && <span className="pill gray">Quarantined</span>}
         {test.visual_changed && <span className="pill violet">Visual change</span>}
       </div>
@@ -250,21 +250,21 @@ function ExecutionDetail({ test, onQuarantine, onVisualAccepted }) {
               <div className="step-head">
                 <span className="step-num">{i + 1}</span>
                 <span className="step-title cell-wrap">{st.description || st.step_id}</span>
-                <span className={`status ${STEP_STATUS[st.status] || ''}`}>{st.status}</span>
+                <ResultWord label={STEP_STATUS[st.status] || st.status?.toUpperCase()} />
                 <span className="xsmall muted nowrap">{st.duration_ms} ms</span>
               </div>
               {st.locator && <div className="step-loc small"><code>{st.locator}</code></div>}
               {st.error && st.status === 'failed' && <pre className="step-error">{st.error}</pre>}
               {st.healing && <HealingEvidence healing={st.healing} />}
-              {(st.screenshot || st.dom) && (
+              {st.screenshot && (
                 <div className="step-artifacts">
-                  {st.screenshot && <Screenshot executionId={test.execution_id} artifactKey={st.screenshot} alt={`Step ${i + 1}: ${st.description || st.step_id}`} />}
-                  {st.dom && (
-                    <button type="button" className="link-btn small" onClick={() => download(st.dom, `dom-${test.execution_id}-${st.step_id}.html`)}>
-                      <FileCode2 size={14} /> Page HTML at this step
-                    </button>
-                  )}
+                  <Screenshot executionId={test.execution_id} artifactKey={st.screenshot} alt={`Step ${i + 1}: ${st.description || st.step_id}`} />
                 </div>
+              )}
+              {st.dom && (
+                <button type="button" className="link-btn small self-start" onClick={() => download(st.dom, `dom-${test.execution_id}-${st.step_id}.html`)}>
+                  <FileCode2 size={14} /> Page HTML at this step
+                </button>
               )}
               {(st.console?.length > 0 || st.network_errors?.length > 0) && (
                 <details className="small">
@@ -340,6 +340,14 @@ export default function RunDetail({ params, onNavigate }) {
 
   const open = (execId) => onNavigate('runs', { tab: execId ? `${runId}/${execId}` : runId });
 
+  // A link to one test (the dashboard's screenshots, a report) lands on that test, not on the run's summary
+  const landed = useRef(false);
+  useEffect(() => {
+    if (!run || !selectedExec || landed.current) return;
+    landed.current = true;
+    requestAnimationFrame(() => document.getElementById('run-tests')?.scrollIntoView?.({ block: 'start' }));
+  }, [run, selectedExec]);
+
   async function quarantine(test, value) {
     await updateTestCase(test.test_case_id, { quarantined: value });
     setRun((r) => ({ ...r, tests: r.tests.map((t) => (t.test_case_id === test.test_case_id ? { ...t, quarantined: value } : t)) }));
@@ -361,7 +369,7 @@ export default function RunDetail({ params, onNavigate }) {
           <div className="empty">
             <span className="empty-title">Run #{runId} is not available</span>
             {error}
-            <button type="button" className="btn btn-sm" onClick={() => onNavigate('autopilot')}>Back to Autopilot</button>
+            <button type="button" className="btn btn-sm" onClick={() => onNavigate('runs')}>All runs</button>
           </div>
         </section>
       </div>
@@ -382,35 +390,40 @@ export default function RunDetail({ params, onNavigate }) {
   const pagesCovered = new Set(tests.map((t) => t.page).filter(Boolean)).size || auditedPages(run).length;
   const kindsRun = new Set(tests.map(kindOf)).size;
 
+  const when = timeAgo(run.finished_at || run.started_at || run.created_at);
+  const startedBy = `${TRIGGER_LABEL[run.trigger] || `Started by ${run.trigger}`}${run.trigger_detail ? ` (${run.trigger_detail})` : ''} ${when}${run.actor ? ` by ${run.actor}` : ''}.`;
+  const active = ACTIVE.includes(run.status);
+  const findings = s?.findings ? Object.values(s.findings).reduce((a, b) => a + b, 0) : null;
+
   return (
     <div className="page">
       <div>
-        <button type="button" className="btn btn-sm btn-ghost" onClick={() => onNavigate('autopilot')}><ArrowLeft size={14} /> Autopilot</button>
+        <button type="button" className="link-btn small" onClick={() => onNavigate('runs')}><ArrowLeft size={14} aria-hidden="true" /> All runs</button>
       </div>
-      <div className="page-title">
-        <div>
-          <h1>Run #{run.id} · {run.project_name}</h1>
-          <p className="row">
-            <RunStatus status={run.status} />
-            <span>{TRIGGER_LABEL[run.trigger] || run.trigger}{run.trigger_detail ? ` · ${run.trigger_detail}` : ''}</span>
-            <span className="muted" title={toDate(run.started_at || run.created_at).toLocaleString()}>{timeAgo(run.finished_at || run.started_at || run.created_at)}</span>
-            {run.actor && <span className="muted">by {run.actor}</span>}
-          </p>
+      <header className="run-sheet">
+        <div className="project-meta">
+          <div className="min-w-0">
+            <h1 className="run-title">{run.project_name}, run {run.id}</h1>
+            <p className="small muted m-0" title={toDate(run.started_at || run.created_at).toLocaleString()}>{startedBy}</p>
+          </div>
+          <div className="page-actions">
+            {!active && (
+              <button type="button" className="btn btn-sm btn-primary" onClick={downloadReport} disabled={pdfBusy}>
+                <FileText size={14} aria-hidden="true" /> {pdfBusy ? 'Preparing PDF…' : 'PDF report'}
+              </button>
+            )}
+            {tests.length > 0 && (
+              <button type="button" className="btn btn-sm" onClick={() => getRunJunit(run.id).then((b) => saveBlob(b, `testsphere-run-${run.id}.xml`)).catch((err) => setNotice(err.message))}>
+                <Download size={14} aria-hidden="true" /> JUnit XML
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={copyLink}><Link2 size={14} aria-hidden="true" /> {copied ? 'Link copied' : 'Copy link'}</button>
+          </div>
         </div>
-        <div className="page-actions">
-          {!ACTIVE.includes(run.status) && (
-            <button type="button" className="btn btn-primary" onClick={downloadReport} disabled={pdfBusy}>
-              <FileText size={16} /> {pdfBusy ? 'Preparing PDF…' : 'PDF report'}
-            </button>
-          )}
-          {tests.length > 0 && (
-            <button type="button" className="btn" onClick={() => getRunJunit(run.id).then((b) => saveBlob(b, `testsphere-run-${run.id}.xml`)).catch((err) => setNotice(err.message))}>
-              <Download size={16} /> JUnit XML
-            </button>
-          )}
-          <button type="button" className="btn" onClick={copyLink}><Link2 size={16} /> {copied ? 'Link copied' : 'Copy link'}</button>
-        </div>
-      </div>
+        <p className="run-headline">{active ? (run.status === 'queued' ? 'Waiting to start…' : 'Testing…') : <RunHeadline run={run} />}</p>
+        <RunSummary lines={s?.narrative?.filter((line) => !line.startsWith('Verdict:'))} />
+        <RunTrace steps={STEPS} run={run} />
+      </header>
 
       {run.error && <div className="alert-banner inline cell-wrap">{run.error}</div>}
       {run.goal_untested && (
@@ -420,70 +433,55 @@ export default function RunDetail({ params, onNavigate }) {
         </div>
       )}
       {notice && <div className="alert-banner inline" role="alert">{notice}</div>}
-      <RunSummary lines={s?.narrative} />
 
-      <nav className="section-nav" aria-label="Sections of this run">
-        {SECTIONS.map(([id, label]) => <a key={id} className="chip" href={`#/runs/${run.id}`} onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }}>{label}</a>)}
-      </nav>
-
-      <section className="card" id="run-overview" aria-labelledby="overview-title">
-        <div className="card-head">
-          <h3 id="overview-title">Results</h3>
-          <span className="muted small">{all.passed} of {all.total} passed · {all.rate}%</span>
-        </div>
-        <ResultBar t={all} big />
-        <ResultLegend />
-        {s && (
+      {s && (
+        <section id="run-overview" aria-label="The run in numbers">
           <div className="stat-tiles">
-            <div className="stat-tile"><div className={`v ${all.total && !all.failed ? 'good' : ''}`}>{all.rate}%</div><div className="l">Pass rate</div></div>
-            <div className="stat-tile"><div className="v">{s.passed}/{s.total}</div><div className="l">Tests passed</div></div>
+            <div className="stat-tile"><div className="v">{s.passed} of {s.total}</div><div className="l">Passed</div></div>
+            <div className="stat-tile"><div className={`v ${s.failed ? 'bad' : ''}`}>{s.failed}</div><div className="l">Failed{s.quarantined_failed ? `, and ${s.quarantined_failed} quarantined` : ''}</div></div>
+            <div className="stat-tile"><div className={`v ${s.healed ? 'healed' : ''}`}>{s.healed}</div><div className="l">Self-healed</div></div>
+            <div className="stat-tile"><div className="v">{s.flaky ?? 0}</div><div className="l">Flaky</div></div>
             <div className="stat-tile" title="Passing tests that failed on a deliberately broken copy of their page: the ones a pass actually means something for">
               <div className="v">{s.verified ?? '—'}</div><div className="l">Proven to catch a break</div>
             </div>
-            <div className="stat-tile"><div className={`v ${s.failed ? 'bad' : ''}`}>{s.failed}</div><div className="l">Failed{s.quarantined_failed ? ` (+${s.quarantined_failed} quarantined)` : ''}</div></div>
-            <div className="stat-tile"><div className="v">{s.healed}</div><div className="l">Self-healed</div></div>
-            <div className="stat-tile"><div className="v">{s.flaky ?? 0}</div><div className="l">Flaky</div></div>
             <div className="stat-tile"><div className="v">{(run.regressions || []).length}</div><div className="l">Regressions</div></div>
-            <div className="stat-tile"><div className="v">{s.findings ? Object.values(s.findings).reduce((a, b) => a + b, 0) : '—'}</div><div className="l">Proven security issues{s.hardening ? <span className="muted"> · {s.hardening} hardening</span> : null}</div></div>
+            <div className="stat-tile"><div className="v">{findings ?? '—'}</div><div className="l">Proven security issues{s.hardening ? `, ${s.hardening} hardening` : ''}</div></div>
             <div className="stat-tile"><div className="v">{pagesCovered || '—'}</div><div className="l">Pages covered</div></div>
             <div className="stat-tile"><div className="v">{kindsRun}</div><div className="l">Kinds of test</div></div>
             {all.time > 0 && <div className="stat-tile"><div className="v">{duration(all.time)}</div><div className="l">Test time, summed</div></div>}
             {run.llm_usage && (
               <div className="stat-tile" title={`${run.llm_usage.input_tokens.toLocaleString()} in, ${run.llm_usage.output_tokens.toLocaleString()} out`}>
                 <div className={`v ${run.llm_usage.budget_exhausted ? 'bad' : ''}`}>{aiTokens(run.llm_usage)}</div>
-                <div className="l">AI tokens · {run.llm_usage.calls} {run.llm_usage.calls === 1 ? 'call' : 'calls'}{run.llm_usage.budget_exhausted ? ' · budget used up' : ''}</div>
+                <div className="l">AI tokens, {run.llm_usage.calls} {run.llm_usage.calls === 1 ? 'call' : 'calls'}{run.llm_usage.budget_exhausted ? ', budget used up' : ''}</div>
               </div>
             )}
             {s.visual_changes > 0 && (
               <div className="stat-tile"><div className="v">{tests.filter((t) => t.visual_changed).length}</div><div className="l">Visual changes to review</div></div>
             )}
           </div>
-        )}
-      </section>
+          <ResultBar t={all} label={`${all.passed} of ${all.total} passed`} />
+          <ResultLegend />
+        </section>
+      )}
 
       <Recommendations run={run} tests={withState} />
 
-      <section className="card" id="run-stages" aria-labelledby="stages-title">
-        <div className="card-head"><h3 id="stages-title"><ListTree size={18} aria-hidden="true" /> Stages</h3></div>
-        <StageTimeline stages={run.stages} />
-      </section>
-
-      {!ACTIVE.includes(run.status) && <ShareReport runId={run.id} />}
-
-      <RepositoryTests result={run.unit_tests} />
+      {(run.regressions || []).length > 0 && (
+        <section className="card">
+          <div className="card-head"><h3>Regressions</h3><span className="muted small">since run {s?.previous_run_id}</span></div>
+          <ul className="plain-list">
+            {run.regressions.map((r, i) => (
+              <li key={i} className="small cell-wrap"><span className="sev high">{r.kind}</span> {r.name}: {r.was} → <b>{r.now}</b>{r.error ? `. ${r.error.split('\n')[0]}` : ''}</li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {run.fix_patch?.id && <RunFixProposal patchId={run.fix_patch.id} />}
       {run.ai_fix?.id && <RunFixProposal patchId={run.ai_fix.id} />}
       {run.suite_patch?.id && <RunFixProposal patchId={run.suite_patch.id} />}
 
-      {tests.length > 0 && (
-        <div className="grid-2">
-          <KindTable tests={withState} onPick={pickKind} />
-          <PageTable tests={withState} />
-        </div>
-      )}
-
-      <div className={selected ? 'grid-side-main' : ''} id="run-tests">
+      <div className={`run-tests ${selected ? 'grid-side-main' : ''}`} id="run-tests">
         <section className="card">
           <div className="card-head"><h3>Tests</h3><span className="muted small">{shown.length === tests.length ? tests.length : `${shown.length} of ${tests.length}`}</span></div>
           {tests.length > 0 && (
@@ -522,11 +520,11 @@ export default function RunDetail({ params, onNavigate }) {
                     return (
                       <tr key={t.execution_id} className={`selectable ${t.execution_id === selectedExec ? 'selected' : ''}`}
                         {...selectableRow(() => open(t.execution_id === selectedExec ? null : t.execution_id), t.execution_id === selectedExec)}>
-                        <td className="cell-wrap">{t.name}<div className="small muted">{kindLabel(kindOf(t))}{t.page ? ` · ${t.page}` : ''} · #{t.execution_id}</div></td>
+                        <td className="cell-wrap">{t.name}<div className="small muted">{kindLabel(kindOf(t))}{t.page ? <>, <span className="mono">{t.page}</span></> : ''}</div></td>
                         <td>
                           <div className="row">
-                            <span className={`status ${testLabel(t)}`}>{testLabel(t)}</span>
-                            {t.flaky && <span className="status FLAKY">Flaky</span>}
+                            <ResultWord label={testLabel(t)} />
+                            {t.flaky && <ResultWord label="FLAKY" />}
                             {t.quarantined && <span className="pill gray">Quarantined</span>}
                             {t.visual_changed && <span className="pill violet">Visual change</span>}
                           </div>
@@ -559,20 +557,24 @@ export default function RunDetail({ params, onNavigate }) {
         {selected && <ExecutionDetail key={selected.execution_id} test={selected} onQuarantine={quarantine} onVisualAccepted={visualAccepted} />}
       </div>
 
+      {tests.length > 0 && (
+        <div className="grid-2" id="run-kinds">
+          <KindTable tests={withState} onPick={pickKind} />
+          <PageTable tests={withState} />
+        </div>
+      )}
+
+      <section className="card" id="run-stages" aria-labelledby="stages-title">
+        <div className="card-head"><h3 id="stages-title">Stages</h3></div>
+        <StageTimeline stages={run.stages} />
+      </section>
+
       <div id="run-pages"><PageAudit run={run} /></div>
       <div id="run-security"><SecurityFindings run={run} /></div>
       <div id="run-timing"><TimingCard tests={tests} onOpen={(id) => open(id)} /></div>
 
-      {(run.regressions || []).length > 0 && (
-        <section className="card">
-          <div className="card-head"><h3>Regressions</h3><span className="muted small">since run #{s?.previous_run_id}</span></div>
-          <ul className="plain-list">
-            {run.regressions.map((r, i) => (
-              <li key={i} className="small cell-wrap"><span className="sev high">{r.kind}</span> {r.name}: {r.was} → <b>{r.now}</b>{r.error ? ` · ${r.error.split('\n')[0]}` : ''}</li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <RepositoryTests result={run.unit_tests} />
+      {!active && <ShareReport runId={run.id} />}
     </div>
   );
 }

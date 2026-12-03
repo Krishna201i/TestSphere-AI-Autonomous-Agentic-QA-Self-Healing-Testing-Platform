@@ -54,7 +54,7 @@ describe('Test Studio', () => {
     ws.current = { projects: [{ id: 2, name: 'No site' }], refresh: vi.fn() };
     render(<TestStudio onNavigate={onNavigate} />);
     expect(screen.getByText('No project with a site yet')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Autopilot' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Projects' }));
     expect(onNavigate).toHaveBeenCalledWith('autopilot');
   });
 

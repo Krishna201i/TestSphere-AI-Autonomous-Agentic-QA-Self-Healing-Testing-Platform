@@ -1,82 +1,54 @@
 import React, { useState } from 'react';
 import {
-  ArrowRight, Bandage, Eye, EyeOff, Github, Lock, Mail, Phone, RefreshCw, Rocket, ShieldCheck, Stethoscope, User, UserPlus, Zap,
+  ArrowRight, Eye, EyeOff, Github, Lock, Mail, Phone, RefreshCw, Stethoscope, User, UserPlus,
 } from 'lucide-react';
 import { authMessage, useAuth } from '../state/Auth';
 import { Logo } from '../components/TopNav';
 import { API_BASE_LABEL } from '../services/api';
 
-function Brand({ tagline = false }) {
+function Brand() {
   return (
     <div className="auth-brand">
-      <Logo size={tagline ? 44 : 32} />
-      <span className="auth-brand-text">
-        <span className="brand-name">TestSphere <b>AI</b></span>
-        {tagline && <span className="auth-brand-tag">Autonomous QA Platform</span>}
-      </span>
+      <Logo size={28} />
+      <span className="brand-name">TestSphere</span>
     </div>
   );
 }
 
-const FEATURES = [
-  [Zap, 'AI Test Generation', 'Turn goals into tests'],
-  [Bandage, 'Self-Healing', 'Auto-fix broken locators'],
-  [ShieldCheck, 'Security Scanning', 'Detect and prioritise risks'],
-  [Rocket, 'Auto Fix & Deploy', 'Pull requests, verified releases'],
-];
-
-// Measured results (README "Results"), not live usage figures
-const STATS = [
-  ['95.7%', 'Self-healing success'],
-  ['0', 'False heals'],
-  ['18 / 19', 'Bugs caught from plain English'],
-  ['2,000+', 'Automated tests in CI'],
-];
-
-/** Decorative dotted wave along the bottom of the product panel. */
-function Wave() {
+/** One example of what a run reports: the same words and marks the run page uses. */
+function SampleRun() {
   return (
-    <svg className="auth-wave" viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <pattern id="auth-dots" width="8" height="8" patternUnits="userSpaceOnUse">
-          <circle cx="2" cy="2" r="1.1" className="auth-wave-dot" />
-        </pattern>
-        <linearGradient id="auth-wave-fade" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor="white" stopOpacity="1" />
-          <stop offset="1" stopColor="white" stopOpacity="0.15" />
-        </linearGradient>
-        <mask id="auth-wave-mask"><rect width="600" height="160" fill="url(#auth-wave-fade)" /></mask>
-      </defs>
-      <path className="auth-wave-line" d="M0 70 C 120 20, 230 120, 360 70 S 540 30, 600 60" />
-      <path d="M0 80 C 120 30, 230 130, 360 80 S 540 40, 600 70 L 600 160 L 0 160 Z" fill="url(#auth-dots)" mask="url(#auth-wave-mask)" />
-    </svg>
+    <figure className="auth-sample">
+      <figcaption>An example run</figcaption>
+      <p className="auth-sample-head"><span className="ok-text">48 of 49 tests passed</span>, <span className="healed-text">1 healed</span></p>
+      <ul>
+        <li>
+          <span className="verdict-word healed">Healed</span>
+          <span>Add the backpack to the cart
+            <span className="heal-diff"><code className="heal-old">#buy-backpack</code><span aria-hidden="true">→</span>
+              <span className="visually-hidden">replaced by</span><code className="heal-new">button.buy</code></span>
+          </span>
+        </li>
+        <li>
+          <span className="verdict-word failed">Failed</span>
+          <span>The Add to cart button shows its label<span className="auth-sample-why">Expected “Add to cart”, the page said “Log in”.</span></span>
+        </li>
+        <li><span className="verdict-word passed">Passed</span><span>The cart keeps its items after a reload</span></li>
+      </ul>
+    </figure>
   );
 }
 
 function AuthShell({ children, top = null }) {
   return (
     <div className="auth-screen">
-      <aside className="auth-aside" aria-label="About TestSphere AI">
-        <Brand tagline />
+      <aside className="auth-aside" aria-label="About TestSphere">
+        <Brand />
         <div className="auth-hero">
-          <p className="auth-eyebrow">Autonomous QA &amp; testing</p>
-          <h2>Test, Heal, Secure &amp; Deploy — <em>Autonomously.</em></h2>
-          <p>An AI-native QA platform that tests your application end to end, self-heals failures, finds vulnerabilities and ships verified fixes.</p>
+          <h2>See what your tests saw.</h2>
+          <p>TestSphere tests your web app in a real browser, repairs a test when the page changes under it, and keeps a screenshot of every step.</p>
         </div>
-        <ul className="auth-features">
-          {FEATURES.map(([Icon, title, text]) => (
-            <li key={title}>
-              <span className="auth-feature-icon"><Icon size={20} aria-hidden="true" /></span>
-              <span><b>{title}</b><span>{text}</span></span>
-            </li>
-          ))}
-        </ul>
-        <dl className="auth-stats">
-          {STATS.map(([value, label]) => (
-            <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
-          ))}
-        </dl>
-        <Wave />
+        <SampleRun />
       </aside>
       <main className="auth-main">
         {top && <div className="auth-top">{top}</div>}
@@ -168,7 +140,7 @@ function Diagnostics() {
 }
 
 const HEADINGS = {
-  signin: ['Welcome back', 'Sign in to your TestSphere AI workspace'],
+  signin: ['Welcome back', 'Sign in to see your projects and runs.'],
   signup: ['Create your account', 'Start testing a site in a few minutes'],
   reset: ['Reset your password', 'We will email you a link to choose a new one'],
   phone: ['Sign in with your phone', 'We will text you a 6-digit code'],

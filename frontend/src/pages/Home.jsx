@@ -10,8 +10,7 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, CalendarClock, Check, ChevronDown, Download, ExternalLink, FileDiff, FileText, FlaskConical,
-  FolderGit2, Github, Globe, ListChecks, Loader2, Play, Plus, RotateCw, Shield, Sparkles, Target, Wand2,
+  ArrowLeft, ArrowRight, Check, ChevronDown, Download, FileDiff, FileText, FlaskConical, FolderGit2, Globe, ListChecks, Loader2, Play, Plus, RotateCw, Shield, Wand2,
 } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import {
@@ -20,6 +19,9 @@ import {
 import { SCHEDULES, timeAgo, urlError } from '../lib/derive';
 import { RunFixProposal } from '../components/FixPatch';
 import RepositoryTests from '../components/RepositoryTests';
+import RunTrace from '../components/RunTrace';
+import EvidenceStrip from '../components/EvidenceStrip';
+import { RunHeadline } from '../components/Verdict';
 import { Skeleton } from '../components/charts';
 
 const ACTIVE = ['queued', 'running'];
@@ -27,23 +29,23 @@ const PROJECT_KEY = 'testsphere.home.project';
 
 /** Every step of a run, in order, in plain words. */
 export const STEPS = [
-  { key: 'codebase', icon: FolderGit2, title: 'Read your code',
+  { key: 'codebase', short: 'Code', icon: FolderGit2, title: 'Read your code',
     about: 'Clones your repository and maps its languages, routes, dependencies and existing tests. Nothing in it runs on our servers.' },
-  { key: 'analyze', icon: Globe, title: 'Open your app',
+  { key: 'analyze', short: 'App', icon: Globe, title: 'Open your app',
     about: 'Loads your app in a real browser and finds its forms, buttons and links.' },
-  { key: 'plan', icon: ListChecks, title: 'Plan the tests',
+  { key: 'plan', short: 'Plan', icon: ListChecks, title: 'Plan the tests',
     about: 'Turns your goal and the page into tests, and adds your repository’s Playwright tests and your Test Studio tests.' },
-  { key: 'execute', icon: Play, title: 'Run the tests',
+  { key: 'execute', short: 'Run', icon: Play, title: 'Run the tests',
     about: 'Runs every test in a real browser, with a screenshot and a trace for each step.' },
-  { key: 'heal', icon: Wand2, title: 'Self-heal broken steps',
+  { key: 'heal', short: 'Heal', icon: Wand2, title: 'Self-heal broken steps',
     about: 'Repairs steps whose element moved or was renamed, and records exactly what changed.' },
-  { key: 'security', icon: Shield, title: 'Security scan',
+  { key: 'security', short: 'Security', icon: Shield, title: 'Security scan',
     about: 'Checks headers, cookies, CORS, TLS and forms, only on hosts you are allowed to test.' },
-  { key: 'unit', icon: FlaskConical, title: 'Your repository’s own tests',
+  { key: 'unit', short: 'Unit tests', icon: FlaskConical, title: 'Your repository’s own tests',
     about: 'Reads your CI results, or runs your unit tests in an isolated sandbox.' },
-  { key: 'fix', icon: FileDiff, title: 'Prepare fixes',
+  { key: 'fix', short: 'Fixes', icon: FileDiff, title: 'Prepare fixes',
     about: 'Turns security findings and failing tests into code changes for you to review. Nothing changes until you approve.' },
-  { key: 'report', icon: FileText, title: 'Report',
+  { key: 'report', short: 'Report', icon: FileText, title: 'Report',
     about: 'Sums up the run, compares it with the previous one and keeps the evidence.' },
 ];
 
@@ -226,7 +228,7 @@ export function SetupWizard({ onStarted, onCancel }) {
           <button type="submit" className="btn btn-primary" disabled={busy}>
             {step < WIZARD.length - 1
               ? <>Continue <ArrowRight size={16} aria-hidden="true" /></>
-              : <><Sparkles size={16} aria-hidden="true" /> {busy ? 'Starting…' : 'Start testing'}</>}
+              : <>{busy ? 'Starting…' : 'Start testing'}</>}
           </button>
         </div>
       </form>
@@ -236,11 +238,11 @@ export function SetupWizard({ onStarted, onCancel }) {
 
 // ── The run, step by step ──────────────────────────────────────────────────
 
-function StepIcon({ status, Icon }) {
-  if (status === 'running') return <span className="step-dot running"><Loader2 size={18} className="spin" aria-label="running" /></span>;
-  if (status === 'done') return <span className="step-dot done"><Check size={18} aria-label="done" /></span>;
-  if (status === 'failed') return <span className="step-dot failed"><Icon size={18} aria-label="failed" /></span>;
-  return <span className={`step-dot ${status || 'pending'}`}><Icon size={18} aria-hidden="true" /></span>;
+const SIGN = { done: '✓', failed: '✕', skipped: '–', pending: '○' };
+
+function StepMark({ status }) {
+  if (status === 'running') return <span className="step-mark running"><Loader2 size={14} className="spin" aria-label="running" /></span>;
+  return <span className={`step-mark ${status}`} role="img" aria-label={status === 'pending' ? 'not started' : status}>{SIGN[status] || '○'}</span>;
 }
 
 function stepSummary(stage) {
@@ -313,7 +315,7 @@ export function RunTimeline({ run, onNavigate }) {
         const expanded = actions && openKey === step.key;
         return (
           <li key={step.key} className={`timeline-step ${status}`}>
-            <StepIcon status={status} Icon={step.icon} />
+            <StepMark status={status} />
             <div className="timeline-body">
               <div className="row-between">
                 <h4>{step.title}</h4>
@@ -324,7 +326,7 @@ export function RunTimeline({ run, onNavigate }) {
                   </button>
                 )}
               </div>
-              <p className="small muted m-0">{step.about}</p>
+              {['pending', 'running'].includes(status) && <p className="small muted m-0">{step.about}</p>}
               {stepSummary(stage) && <p className={`small m-0 timeline-result ${status}`}>{stepSummary(stage)}</p>}
               {expanded && <div className="timeline-actions"><StepActions step={step} run={run} onNavigate={onNavigate} /></div>}
             </div>
@@ -423,7 +425,7 @@ function NextSteps({ project, run, onNavigate }) {
       label: 'Review the proposed fixes and approve them as a pull request',
       control: <button type="button" className="btn btn-sm" onClick={() => document.getElementById('run-steps')?.scrollIntoView({ behavior: 'smooth' })}>Review</button> },
     onGitHub && github !== null && { key: 'github', done: github, label: 'Connect GitHub so approved fixes open pull requests under your name',
-      control: <button type="button" className="btn btn-sm" onClick={() => onNavigate('integrations')}>Connect</button> },
+      control: <button type="button" className="btn btn-sm" onClick={() => onNavigate('profile')}>Connect</button> },
     { key: 'schedule', done: Boolean(project.schedule_minutes), keepControl: true, label: 'Run it again automatically',
       control: <ScheduleSelect project={project} onSaved={refresh} /> },
     { key: 'studio', done: false, optional: true, label: 'Describe a test in plain English (Test Studio)',
@@ -459,17 +461,15 @@ function RunHeader({ project, run, onRun, busy, onCancel }) {
   const active = run && ACTIVE.includes(run.status);
   const total = STEPS.length;
   const finished = (run?.stages || []).filter((s) => ['done', 'skipped', 'failed'].includes(s.status)).length;
-  const s = run?.summary;
-  let headline = 'Not run yet';
-  if (active) headline = `Testing… step ${Math.min(finished + 1, total)} of ${total}`;
-  else if (run?.status === 'passed') headline = s ? `Passed · ${s.passed} of ${s.total} tests` : 'Passed';
-  else if (run?.status === 'failed') headline = s ? `Needs attention · ${s.failed} of ${s.total} tests failed` : 'Needs attention';
-  else if (run) headline = run.error || run.status;
+  let headline = <RunHeadline run={run} />;
+  if (!run) headline = 'Not run yet';
+  else if (active) headline = `Testing… step ${Math.min(finished + 1, total)} of ${total}`;
+  const when = run ? `Run ${run.id}, ${timeAgo(run.started_at || run.created_at)}.` : '';
   return (
     <div className={`run-banner ${active ? 'running' : run?.status || 'idle'}`}>
       <div className="min-w-0">
-        <div className="small muted">{run ? `Run #${run.id} · ${timeAgo(run.started_at || run.created_at)}` : project.name}</div>
-        <div className="run-headline">{headline}</div>
+        <p className="run-headline">{headline}</p>
+        <p className="run-meta">{[when, project.prompt && `Goal: ${project.prompt}`].filter(Boolean).join(' ')}</p>
         {active && <div className="progress" aria-hidden="true"><span style={{ width: `${(finished / total) * 100}%` }} /></div>}
       </div>
       <div className="row">
@@ -481,6 +481,7 @@ function RunHeader({ project, run, onRun, busy, onCancel }) {
             </button>
           )}
       </div>
+      {run && <RunTrace steps={STEPS} run={run} />}
     </div>
   );
 }
@@ -544,54 +545,51 @@ export default function Home({ onNavigate }) {
     <div className="page home">
       <div className="page-head">
         <div>
-          <h1 className="home-title">{firstTime ? 'Welcome to TestSphere' : 'Dashboard'}</h1>
-          <p className="muted m-0">
-            {firstTime
-              ? 'Add your app and repository. TestSphere tests it, heals it, scans it and proposes fixes, step by step.'
-              : 'Your project’s latest run, step by step, and what to do next.'}
-          </p>
+          <h1 className={`home-title${firstTime ? '' : ' visually-hidden'}`}>{firstTime ? 'Welcome to TestSphere' : 'Dashboard'}</h1>
+          {firstTime && (
+            <p className="muted m-0">Add your app and repository. TestSphere tests it, heals it, scans it and proposes fixes, step by step.</p>
+          )}
         </div>
-        {!firstTime && !adding && (
-          <div className="row">
-            {projects.length > 1 && (
-              <label className="field inline">
-                <span className="sr-only">Project</span>
-                <select className="input" value={project.id} onChange={(e) => choose(Number(e.target.value))}>
-                  {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                </select>
-              </label>
-            )}
-            <button type="button" className="btn" onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" /> New project</button>
-          </div>
-        )}
       </div>
 
       {(firstTime || adding) && <SetupWizard onStarted={onStarted} onCancel={firstTime ? null : () => setAdding(false)} />}
 
       {!firstTime && !adding && (
         <>
-          <section className="card project-card" aria-label="Project">
+          <section className="run-sheet" aria-label="Project">
             <div className="project-meta">
               <div className="min-w-0">
                 <h2 className="m-0">{project.name}</h2>
-                <div className="small muted cell-wrap">
-                  <Globe size={13} className="icon-inline" aria-hidden="true" /> <a href={project.app_url} target="_blank" rel="noreferrer">{project.app_url}</a>
-                  {project.repo_url && <> · <FolderGit2 size={13} className="icon-inline" aria-hidden="true" /> <a href={project.repo_url} target="_blank" rel="noreferrer">{project.repo_url.replace(/^https:\/\//, '')}</a></>}
+                <div className="project-links small muted">
+                  <span>App <a href={project.app_url} target="_blank" rel="noreferrer">{project.app_url}</a></span>
+                  {project.repo_url && <span>Repository <a href={project.repo_url} target="_blank" rel="noreferrer">{project.repo_url.replace(/^https:\/\//, '')}</a></span>}
+                  <button type="button" className="link-btn" onClick={() => onNavigate('autopilot')}>Project settings</button>
                 </div>
-                {project.prompt && <div className="small cell-wrap">Goal: {project.prompt}</div>}
               </div>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('autopilot')}>
-                Settings <ExternalLink size={13} aria-hidden="true" />
-              </button>
+              {!adding && (
+                <div className="row">
+                  {projects.length > 1 && (
+                    <label className="field inline">
+                      <span className="sr-only">Project</span>
+                      <select className="input" value={project.id} onChange={(e) => choose(Number(e.target.value))}>
+                        {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  <button type="button" className="btn btn-sm" onClick={() => setAdding(true)}><Plus size={14} aria-hidden="true" /> New project</button>
+                </div>
+              )}
             </div>
             <RunHeader project={project} run={run} onRun={runAgain} onCancel={cancel} busy={busy} />
             {error && <div className="error-text" role="alert">{error}</div>}
           </section>
 
+          <EvidenceStrip run={run} />
+
           <div className="home-grid">
             <section className="card" id="run-steps" aria-labelledby="steps-title">
               <div className="card-head">
-                <h3 id="steps-title">{run ? 'Step by step' : 'What will happen'}</h3>
+                <h3 id="steps-title">{run ? 'Steps' : 'What will happen'}</h3>
                 {run && <button type="button" className="btn btn-ghost btn-sm" onClick={() => { window.location.hash = `/runs/${run.id}`; }}>Full run <ArrowRight size={14} aria-hidden="true" /></button>}
               </div>
               <RunTimeline run={run} onNavigate={onNavigate} />

@@ -3,7 +3,7 @@
  * logs) or the sandbox run (framework, counts and the end of the output).
  */
 import React from 'react';
-import { CheckCircle2, CircleDashed, ExternalLink, FlaskConical, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleDashed, ExternalLink, XCircle } from 'lucide-react';
 
 const STATUS = {
   passed: { cls: 'pass', label: 'Passed' },
@@ -26,7 +26,7 @@ export default function RepositoryTests({ result }) {
   return (
     <section className="card" aria-labelledby="repo-tests-title">
       <div className="card-head">
-        <h3 id="repo-tests-title"><FlaskConical size={18} aria-hidden="true" />Repository tests</h3>
+        <h3 id="repo-tests-title">Repository tests</h3>
         <span className={`status ${status.cls}`}>{status.label}</span>
       </div>
       <p className="card-sub">

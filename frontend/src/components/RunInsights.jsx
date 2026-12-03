@@ -5,7 +5,7 @@
  * Everything comes from the run's own record (lib/runInsights.js).
  */
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Clock, FileSearch, Gauge, Layers, ListChecks, ShieldAlert, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import { auditedPages, byKind, byPage, duration, recommendations, span, timing } from '../lib/runInsights';
 import { StageIcon } from '../pages/Autopilot';
 import { selectableRow } from '../lib/a11y';
@@ -41,7 +41,7 @@ export function KindTable({ tests, onPick }) {
   if (!rows.length) return null;
   return (
     <section className="card" aria-labelledby="by-kind-title">
-      <div className="card-head"><h3 id="by-kind-title"><Layers size={18} aria-hidden="true" /> Results by kind of test</h3><span className="muted small">{rows.length} kinds</span></div>
+      <div className="card-head"><h3 id="by-kind-title">Results by kind of test</h3><span className="muted small">{rows.length} kinds</span></div>
       <div className="table-wrap">
         <table className="table">
           <thead><tr><th>Kind</th><th className="num">Tests</th><th className="num">Passed</th><th className="num">Failed</th><th>Pass rate</th><th className="num">Avg time</th></tr></thead>
@@ -70,7 +70,7 @@ export function PageTable({ tests }) {
   if (rows.length <= 1 && rows[0]?.page === '(other)') return null;
   return (
     <section className="card" aria-labelledby="by-page-title">
-      <div className="card-head"><h3 id="by-page-title"><FileSearch size={18} aria-hidden="true" /> Coverage by page</h3><span className="muted small">{rows.length} pages</span></div>
+      <div className="card-head"><h3 id="by-page-title">Coverage by page</h3><span className="muted small">{rows.length} pages</span></div>
       <div className="table-wrap">
         <table className="table">
           <thead><tr><th>Page</th><th className="num">Tests</th><th className="num">Kinds</th><th className="num">Failed</th><th>Pass rate</th></tr></thead>
@@ -98,7 +98,7 @@ export function Recommendations({ run, tests }) {
   const Icon = { bad: XCircle, warn: AlertTriangle, ok: CheckCircle2 };
   return (
     <section className="card" aria-labelledby="recs-title">
-      <div className="card-head"><h3 id="recs-title"><ListChecks size={18} aria-hidden="true" /> What to do next</h3><span className="muted small">{recs.length}</span></div>
+      <div className="card-head"><h3 id="recs-title">What to do next</h3><span className="muted small">{recs.length}</span></div>
       <ul className="rec-list">
         {recs.map((r) => {
           const I = Icon[r.level];
@@ -147,7 +147,7 @@ function PageCard({ page, start }) {
       <summary>
         <span className="audit-title">{start && <span className="pill green">Start page</span>} <b className="cell-wrap">{page.title || page.url}</b></span>
         <span className="row small">
-          <span className={`status ${page.status_code < 400 ? 'PASSED' : 'FAILED'}`}>HTTP {page.status_code}</span>
+          <span className={`strong ${page.status_code < 400 ? 'ok-text' : 'bad-text'}`}>HTTP {page.status_code}</span>
           <span className="muted">{page.latency_ms} ms</span>
           {h.overall_score != null && <span className="muted">health {h.overall_score}/100</span>}
         </span>
@@ -227,7 +227,7 @@ export function PageAudit({ run }) {
   if (!pages.length) return null;
   return (
     <section className="card" aria-labelledby="pages-title">
-      <div className="card-head"><h3 id="pages-title"><Gauge size={18} aria-hidden="true" /> Pages analyzed</h3><span className="muted small">{pages.length}</span></div>
+      <div className="card-head"><h3 id="pages-title">Pages analyzed</h3><span className="muted small">{pages.length}</span></div>
       <p className="card-sub">How each page answered, what is on it, and its security, accessibility and performance audit. Open a page for its details.</p>
       <div className="stack">
         {pages.map((p, i) => <PageCard key={p.url || i} page={p} start={i === 0} />)}
@@ -245,7 +245,7 @@ export function SecurityFindings({ run }) {
   return (
     <section className="card" aria-labelledby="sec-title">
       <div className="card-head">
-        <h3 id="sec-title"><ShieldAlert size={18} aria-hidden="true" /> Security findings</h3>
+        <h3 id="sec-title">Security findings</h3>
         <span className="row small">
           <span className="pill red">{tiers.proven} proven</span>
           <span className="pill orange">{tiers.unconfirmed} to check</span>
@@ -282,7 +282,7 @@ export function TimingCard({ tests, onOpen }) {
   if (!t) return null;
   return (
     <section className="card" aria-labelledby="timing-title">
-      <div className="card-head"><h3 id="timing-title"><Clock size={18} aria-hidden="true" /> Timing</h3></div>
+      <div className="card-head"><h3 id="timing-title">Timing</h3></div>
       <div className="stat-tiles">
         <div className="stat-tile"><div className="v">{duration(t.total)}</div><div className="l">Test time, summed</div></div>
         <div className="stat-tile"><div className="v">{duration(t.median)}</div><div className="l">Median test</div></div>

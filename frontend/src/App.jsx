@@ -1,5 +1,4 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
 import { WorkspaceProvider, useWorkspace } from './state/Workspace';
 import { AuthProvider, useAuth } from './state/Auth';
 import { healthStats } from './lib/derive';
@@ -12,19 +11,13 @@ import { AuthGate } from './pages/Login';
 // The home page and Privacy (also shown signed out) come with the app; the
 // other pages load when first opened, so the first visit downloads less
 const Autopilot = lazy(() => import('./pages/Autopilot'));
-const CommandCenter = lazy(() => import('./pages/CommandCenter'));
 const TestStudio = lazy(() => import('./pages/TestStudio'));
-const Reports = lazy(() => import('./pages/Reports'));
 const Security = lazy(() => import('./pages/Security'));
 const Profile = lazy(() => import('./pages/Profile'));
-const PipelineVisualizer = lazy(() => import('./pages/PipelineVisualizer'));
 const AuditLogs = lazy(() => import('./pages/AuditLogs'));
 const RunDetail = lazy(() => import('./pages/RunDetail'));
 const TestRuns = lazy(() => import('./pages/TestRuns'));
-const AIAgents = lazy(() => import('./pages/AIAgents'));
 const SelfHealing = lazy(() => import('./pages/SelfHealing'));
-const IntegrationsPage = lazy(() => import('./pages/IntegrationsPage'));
-const Schedules = lazy(() => import('./pages/Schedules'));
 
 /** #/runs lists the runs; #/runs/<run>[/<execution>] opens one. */
 function Runs(props) {
@@ -50,9 +43,8 @@ export function MockModelBanner() {
   if (system?.llm?.provider !== 'mock') return null;
   return (
     <div className="alert-banner" role="status">
-      <b>AI is in offline demo mode.</b> No model is configured on the server (<span className="mono">LLM_PROVIDER=mock</span>),
-      so AI test planning and AI fixes are switched off and agent answers are scripted. Rule-based tests, self-healing
-      and security scans still run for real. Set <span className="mono">LLM_PROVIDER=chain</span> with a provider key to turn the AI on.
+      <b>AI is in offline demo mode</b> (<span className="mono">LLM_PROVIDER=mock</span>): AI planning and fixes are off; tests,
+      self-healing and scans run for real. Set <span className="mono">LLM_PROVIDER=chain</span> and a provider key to turn it on.
     </div>
   );
 }
@@ -88,7 +80,7 @@ class PageErrorBoundary extends React.Component {
     if (!this.state.error) return this.props.children;
     return (
       <section className="card" role="alert">
-        <div className="card-head"><h3><AlertTriangle size={16} aria-hidden="true" /> This page could not be shown</h3></div>
+        <div className="card-head"><h3>This page could not be shown</h3></div>
         <p className="small">{String(this.state.error?.message || this.state.error)}</p>
         <p className="small muted">The rest of the dashboard still works. Try again, or reload the page.</p>
         <button type="button" className="btn btn-sm" onClick={() => this.setState({ error: null })}>Try again</button>
@@ -99,34 +91,33 @@ class PageErrorBoundary extends React.Component {
 
 const VIEWS = {
   home: Home,
-  overview: CommandCenter,
   autopilot: Autopilot,
   studio: TestStudio,
-  reports: Reports,
   security: Security,
-  visualizer: PipelineVisualizer,
   audit: AuditLogs,
   profile: Profile,
   privacy: Privacy,
   runs: Runs,
-  agents: AIAgents,
   healing: SelfHealing,
-  integrations: IntegrationsPage,
-  schedules: Schedules,
 };
 
 // Older page ids (links inside cards, bookmarks) → where they live now
 const ALIASES = {
   command: { page: 'home' },
   automation: { page: 'autopilot' },
-  pipeline: { page: 'visualizer' },
+  pipeline: { page: 'home' },
+  // Pages folded into others when the screens were cut from 15 to 9
+  overview: { page: 'home' },
+  visualizer: { page: 'home' },
+  agents: { page: 'profile' },
+  integrations: { page: 'profile' },
+  schedules: { page: 'autopilot' },
+  reports: { page: 'runs' },
   attacker: { page: 'security', tab: 'attacker' },
   remediation: { page: 'security', tab: 'remediation' },
   validation: { page: 'security', tab: 'validation' },
 };
 
-// Reachable by link (profile menu), not shown as a nav pill
-const EXTRA_PAGES = [{ id: 'privacy', label: 'Privacy' }];
 // Pages whose address carries a sub-path: #/security/<tab>, #/runs/<run>[/<execution>]
 const SUB_PATH = ['security', 'runs'];
 
@@ -182,7 +173,7 @@ function Dashboard({ uid }) {
   }, []);
 
   useEffect(() => {
-    const label = [...PAGES, ...EXTRA_PAGES].find((p) => p.id === page)?.label;
+    const label = PAGES.find((p) => p.id === page)?.label;
     document.title = `${label} · TestSphere AI`;
   }, [page]);
 
@@ -205,9 +196,11 @@ function Dashboard({ uid }) {
   return (
     <WorkspaceProvider uid={uid}>
       <div className="shell">
-        <Sidebar page={page} onNavigate={navigate} open={menuOpen} onClose={closeMenu} />
-        <div className="shell-main">
+        <div className="shell-bar">
+          <Sidebar page={page} onNavigate={navigate} open={menuOpen} onClose={closeMenu} />
           <TopNav page={page} onNavigate={navigate} onMenu={() => setMenuOpen(true)} />
+        </div>
+        <div className="shell-main">
           <DatabaseBanner />
           <MockModelBanner />
           <AccountBanner />

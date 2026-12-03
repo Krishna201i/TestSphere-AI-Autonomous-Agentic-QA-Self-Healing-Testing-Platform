@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, ChevronDown, Github, LogOut, Menu, Monitor, Moon, Search, Server, Sun, UserRound } from 'lucide-react';
+import { Bell, ChevronDown, LogOut, Menu, Monitor, Moon, Search, Server, Sun, UserRound } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import { useAuth } from '../state/Auth';
 import { THEMES, useTheme } from '../state/theme';
@@ -57,7 +57,6 @@ function SearchBox({ onNavigate }) {
   const [cursor, setCursor] = useState(0);
   const input = useRef(null);
   const hits = useMemo(() => searchWorkspace(ws, query), [ws, query]);
-  const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -95,7 +94,6 @@ function SearchBox({ onNavigate }) {
           aria-activedescendant={open && hits[cursor] ? `search-hit-${cursor}` : undefined}
           onChange={(e) => { setQuery(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)}
           onBlur={() => setTimeout(() => setOpen(false), 150)} onKeyDown={onKeyDown} />
-        <span className="kbd" aria-hidden="true">{isMac ? '⌘ K' : 'Ctrl K'}</span>
       </label>
       {open && query.trim() !== '' && (
         <div className="popover search-results" id="search-results" role="listbox" aria-label="Search results">
@@ -112,6 +110,31 @@ function SearchBox({ onNavigate }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** The connected backend: address, health, version and configuration. */
+function SystemDetails({ h, system }) {
+  return (
+    <dl className="kv small">
+      <dt>API</dt><dd className="mono">{API_BASE_LABEL}</dd>
+      <dt>Status</dt><dd>{h.online ? <span className="ok-text">online · {h.latency} ms · {pct(h.successRate, 0)} of recent checks</span> : <span className="bad-text">unreachable</span>}</dd>
+      <dt>Database</dt><dd>{h.dbDown ? <span className="warn-text">{h.dbError}</span> : h.online ? <span className="ok-text">connected</span> : '—'}</dd>
+      {system ? (
+        <>
+          <dt>Version</dt><dd>{system.commit || 'unknown'} · API v{system.api_version}</dd>
+          {system.environment && <><dt>Environment</dt><dd>{system.environment} · {system.database}</dd></>}
+          {system.llm && <><dt>AI model</dt><dd>{system.llm.provider} / {system.llm.model}{system.llm.provider === 'mock' && <span className="muted"> (offline, scripted)</span>}</dd></>}
+          {system.scan_scope && <><dt>Scan scope</dt><dd>{system.scan_scope.join(', ')}</dd></>}
+          {system.ingestion && <><dt>Ingestion</dt><dd>{(system.ingestion.git_hosts || []).join(', ')}{system.ingestion.local_paths ? ' · local folders' : ''}</dd></>}
+          {system.memory_backend && <><dt>Memory</dt><dd>{system.memory_backend}</dd></>}
+        </>
+      ) : system === false ? (
+        <><dt>Version</dt><dd className="bad-text">This backend has no /api/system, so it is running older code.</dd></>
+      ) : (
+        <><dt>Version</dt><dd className="muted">Not loaded yet</dd></>
+      )}
+    </dl>
   );
 }
 
@@ -157,12 +180,9 @@ export default function TopNav({ page, onNavigate, onMenu }) {
       <SearchBox onNavigate={onNavigate} />
 
       <div className="topbar-right">
-        <button type="button" className="icon-btn gh-btn" aria-label="GitHub integration" onClick={() => onNavigate('integrations')}>
-          <Github size={18} />
-        </button>
-
-        {/* System status and connection details */}
+        {/* System status: shown only when something is wrong; the details are also in the account menu */}
         <div className="menu-anchor" aria-live="polite">
+          {status[0] && (<>
           <button type="button" className="status-chip" aria-expanded={menu.open === 'env'} onClick={() => menu.toggle('env')}
             aria-label={`System status: ${status[1]}`}>
             <span className={`dot ${status[0]}`} />
@@ -171,26 +191,9 @@ export default function TopNav({ page, onNavigate, onMenu }) {
           </button>
           <Popover open={menu.open === 'env'} onClose={menu.close} label="System status">
             <div className="popover-head"><Server size={16} /> Connected backend</div>
-            <dl className="kv small">
-              <dt>API</dt><dd className="mono">{API_BASE_LABEL}</dd>
-              <dt>Status</dt><dd>{h.online ? <span className="ok-text">online · {h.latency} ms · {pct(h.successRate, 0)} of recent checks</span> : <span className="bad-text">unreachable</span>}</dd>
-              <dt>Database</dt><dd>{h.dbDown ? <span className="warn-text">{h.dbError}</span> : h.online ? <span className="ok-text">connected</span> : '—'}</dd>
-              {system ? (
-                <>
-                  <dt>Version</dt><dd>{system.commit || 'unknown'} · API v{system.api_version}</dd>
-                  {system.environment && <><dt>Environment</dt><dd>{system.environment} · {system.database}</dd></>}
-                  {system.llm && <><dt>AI model</dt><dd>{system.llm.provider} / {system.llm.model}{system.llm.provider === 'mock' && <span className="muted"> (offline, scripted)</span>}</dd></>}
-                  {system.scan_scope && <><dt>Scan scope</dt><dd>{system.scan_scope.join(', ')}</dd></>}
-                  {system.ingestion && <><dt>Ingestion</dt><dd>{(system.ingestion.git_hosts || []).join(', ')}{system.ingestion.local_paths ? ' · local folders' : ''}</dd></>}
-                  {system.memory_backend && <><dt>Memory</dt><dd>{system.memory_backend}</dd></>}
-                </>
-              ) : system === false ? (
-                <><dt>Version</dt><dd className="bad-text">This backend has no /api/system, so it is running older code.</dd></>
-              ) : (
-                <><dt>Version</dt><dd className="muted">Not loaded yet</dd></>
-              )}
-            </dl>
+            <SystemDetails h={h} system={system} />
           </Popover>
+          </>)}
         </div>
 
         {/* Notifications */}
@@ -198,7 +201,7 @@ export default function TopNav({ page, onNavigate, onMenu }) {
           <button type="button" className="icon-btn" aria-expanded={menu.open === 'bell'}
             aria-label={`Notifications${unread ? `, ${unread} new` : ''}`} onClick={openNotifications}>
             <Bell size={18} />
-            {unread > 0 && <span className="badge">{unread > 99 ? '99+' : unread}</span>}
+            {unread > 0 && <span className="unread" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
           </button>
           <Popover open={menu.open === 'bell'} onClose={menu.close} label="Notifications" size="wide">
             <div className="popover-head">Notifications</div>
@@ -250,11 +253,17 @@ export default function TopNav({ page, onNavigate, onMenu }) {
                 <p className="hint m-0">Sign-in is off on this server (single local user), so this name is trusted as typed.</p>
               </>
             )}
-            <div className="popover-links">
-              <button type="button" className="chip" onClick={() => go('profile')}>Profile</button>
-              <button type="button" className="chip" onClick={() => go('audit', { query: displayName })}>My activity</button>
-              <button type="button" className="chip" onClick={() => go('privacy')}>Privacy</button>
+            <div className="menu-links">
+              {NAV_SECONDARY.map((item) => (
+                <button key={item.id} type="button" className="menu-link" aria-current={page === item.id ? 'page' : undefined}
+                  onClick={() => go(item.id)}>{item.label}</button>
+              ))}
+              <button type="button" className="menu-link" onClick={() => go('audit', { query: displayName })}>My activity</button>
             </div>
+            <details className="menu-details">
+              <summary>Connected backend: {status[1].toLowerCase()}</summary>
+              <SystemDetails h={h} system={system} />
+            </details>
             <div className="menu-sep" />
             <div className="row-between small">
               <span className="muted">Theme</span>

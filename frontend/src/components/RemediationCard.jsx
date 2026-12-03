@@ -96,7 +96,7 @@ export function ApprovalControls({ finding }) {
             {retesting === finding.key ? 'Retesting…' : 'Run retest'}
           </button>
           <span className="hint">
-            Apply the approved config on the target (ready-to-paste snippets are in the Remediation Bridge), then retest.
+            Apply the approved config on the target (ready-to-paste snippets are under Security → Fixes), then retest.
             {result?.result === 'fail' && ` Last retest ${timeAgo(result.at)}: still reproduces.`}
           </span>
         </>

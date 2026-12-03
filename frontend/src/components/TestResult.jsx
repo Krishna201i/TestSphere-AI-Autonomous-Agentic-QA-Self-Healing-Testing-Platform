@@ -1,12 +1,13 @@
-import { resultLabel, testDetail } from '../lib/derive';
+import { resultLabel } from '../lib/derive';
+import { ResultWord } from './Verdict';
 
 /** A test's result badge, with Flaky and Quarantined beside it. */
 export function ResultBadges({ test }) {
   const label = resultLabel(test);
   return (
     <span className="row">
-      <span className={`status ${label}`}>{label}</span>
-      {test.flaky && <span className="status FLAKY">Flaky</span>}
+      <ResultWord label={label} />
+      {test.flaky && <ResultWord label="FLAKY" />}
       {test.quarantined && <span className="pill gray">Quarantined</span>}
       {test.acceptance === 'verified' && (
         <span className="pill green" title="It failed when what it checks was removed from the page">Proven by a broken-page check</span>
@@ -15,19 +16,6 @@ export function ResultBadges({ test }) {
         <span className="pill orange" title="It still passed with what it checks removed from the page">Checks nothing (broken-page check)</span>
       )}
     </span>
-  );
-}
-
-/** What a test checked (or why it failed), cut to three lines; the full text is in the tooltip and the run page. */
-export function ResultDetail({ test }) {
-  const d = testDetail(test);
-  const why = test.status === 'FAILED' ? test.diagnosis : null;
-  return (
-    <>
-      {why && <span className="pill red" title={why.next_step}>{why.label}</span>}
-      <div className={`cell-clamp ${d.kind === 'error' ? 'text-danger' : ''}`} title={test.error || d.text}>{d.text}</div>
-      {d.time && <div className="muted">{d.time}</div>}
-    </>
   );
 }
 

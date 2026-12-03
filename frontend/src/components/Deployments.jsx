@@ -3,7 +3,6 @@
  * its health checks, and the ones before it.
  */
 import React from 'react';
-import { Rocket } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import { DEPLOY_ACTIVE, DEPLOY_LABEL, timeAgo } from '../lib/derive';
 import { Sparkline } from './charts';
@@ -22,16 +21,15 @@ export default function Deployments({ onNavigate }) {
   return (
     <section className="card" aria-labelledby="deploy-title">
       <div className="card-head">
-        <h3 id="deploy-title"><Rocket size={18} aria-hidden="true" />Verified deploy</h3>
-        <span className="pill green">6 · Deploy</span>
+        <h3 id="deploy-title">Deploys</h3>
       </div>
       {!latest ? (
         <div className="empty">
           <span className="empty-title">{configured ? 'No deployments yet' : 'Deploys are not set up'}</span>
           {configured
-            ? 'Use Deploy on a project in Autopilot, or turn on deploying after passing runs.'
+            ? 'Use Deploy on a project under Projects, or turn on deploying after passing runs.'
             : "Add your host's deploy hook (Render, Vercel, Netlify, or a GitHub workflow for any other host) to a project. TestSphere then deploys, checks health and smoke tests, and rolls back if they fail."}
-          <button type="button" className="btn btn-sm" onClick={() => onNavigate('autopilot')}>Open Autopilot</button>
+          <button type="button" className="btn btn-sm" onClick={() => onNavigate('autopilot')}>Open Projects</button>
         </div>
       ) : (
         <>

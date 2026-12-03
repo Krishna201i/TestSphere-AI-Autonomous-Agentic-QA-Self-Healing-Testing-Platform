@@ -399,6 +399,9 @@ def map_assertion_to_engine(
     """Map Member 1 Assertion to Member 2 assertion EngineStep."""
     # A written description ("the cart shows a count") reads better than the selector
     written = assertion.description if assertion.description and not re.fullmatch(r"Assert \d+", assertion.description) else None
+    if written:
+        # "Check the cart shows 1" becomes "Check: the cart shows 1", not "Check: Check the cart shows 1"
+        written = re.sub(r"^(?:check|verify|assert|ensure)(?:\s+that)?\s+", "", written, flags=re.IGNORECASE) or written
     target = create_engine_target(
         assertion.target,
         description=f"Check: {written}" if written else f"Assertion target for {assertion.type.value}",

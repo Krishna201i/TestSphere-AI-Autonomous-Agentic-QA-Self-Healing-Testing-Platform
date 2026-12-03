@@ -17,7 +17,7 @@ vi.mock('../state/Workspace', () => ({ useWorkspace: () => ws.current }));
 globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 
 const { default: Autopilot } = await import('../pages/Autopilot');
-const { default: Reports } = await import('../pages/Reports');
+const { default: RunTrends } = await import('../components/RunTrends');
 const { default: RunDetail, aiTokens } = await import('../pages/RunDetail');
 
 const NOW = new Date().toISOString();
@@ -93,7 +93,7 @@ describe('Autopilot', () => {
   });
 });
 
-describe('Reports', () => {
+describe('Run trends', () => {
   const tile = (label) => screen.getByText(label, { selector: '.l' }).previousSibling.textContent;
 
   it('adds up finished runs only, and narrows to one project', async () => {
@@ -103,13 +103,13 @@ describe('Reports', () => {
       run(2, { project_id: 2, project_name: 'Blog', status: 'failed', summary: { total: 4, passed: 1, failed: 3, healed: 0 } }),
       run(3, { status: 'running', summary: null }),
     ]);
-    render(<Reports onNavigate={vi.fn()} />);
+    const { rerender } = render(<RunTrends />);
     await screen.findByText('Completed runs');
     expect(tile('Completed runs')).toBe('2');
     expect(tile('Tests executed')).toBe('6');
     expect(tile('Self-healed')).toBe('1');
 
-    fireEvent.change(screen.getByLabelText('Project'), { target: { value: '2' } });
+    rerender(<RunTrends projectId="2" />);
     expect(tile('Completed runs')).toBe('1');
     expect(tile('Tests executed')).toBe('4');
     expect(api.getPipelineRuns).toHaveBeenCalledWith(200);
@@ -117,7 +117,7 @@ describe('Reports', () => {
 
   it('shows why results could not be loaded', async () => {
     api.getPipelineRuns.mockRejectedValue(new Error('Sign in required.'));
-    render(<Reports onNavigate={vi.fn()} />);
+    render(<RunTrends />);
     expect((await screen.findByRole('alert')).textContent).toContain('Sign in required.');
   });
 });
@@ -128,12 +128,12 @@ describe('RunDetail', () => {
       llm_usage: { calls: 3, input_tokens: 9000, output_tokens: 3500, limit: 300000, budget_exhausted: false },
     }));
     render(<RunDetail params={{ tab: '9' }} onNavigate={vi.fn()} />);
-    expect(await screen.findByRole('heading', { name: 'Run #9 · Shop' })).toBeTruthy();
-    expect(screen.getByText('2 of 2 passed')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Shop, run 9' })).toBeTruthy();
+    expect(screen.getByText('2 of 2')).toBeTruthy(); // passed, in the run's numbers
     expect(screen.getByText('Log in')).toBeTruthy();
-    expect(screen.getByText('HEALED')).toBeTruthy(); // a passing test that healed reads as healed
+    expect(screen.getByText('Healed', { selector: '.verdict-word' })).toBeTruthy(); // a passing test that healed reads as healed
     expect(screen.getByText('12.5k / 300k')).toBeTruthy();
-    expect(screen.getByText('AI tokens · 3 calls')).toBeTruthy();
+    expect(screen.getByText('AI tokens, 3 calls')).toBeTruthy();
     expect(api.getPipelineRun).toHaveBeenCalledWith('9');
   });
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Download, FileCode2, GitBranch, Lightbulb, Play, Plus, Sparkles, Trash2, Upload, Wand2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, FileCode2, GitBranch, Play, Plus, Trash2, Upload } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import {
   draftStudioTest, exportPlaywright, getStudioTests, importPlaywright, importPlaywrightRepo, planAndExecute, saveStudioTest,
@@ -209,8 +209,8 @@ export default function TestStudio({ onNavigate }) {
         <section className="card">
           <div className="empty">
             <span className="empty-title">No project with a site yet</span>
-            Run the pipeline on your site once in Autopilot; then write tests for it here in plain English.
-            <button type="button" className="btn btn-sm" onClick={() => onNavigate('autopilot')}>Open Autopilot</button>
+            Add your site under Projects and run it once; then write tests for it here in plain English.
+            <button type="button" className="btn btn-sm" onClick={() => onNavigate('autopilot')}>Open Projects</button>
           </div>
         </section>
       </div>
@@ -228,7 +228,7 @@ export default function TestStudio({ onNavigate }) {
       </div>
 
       <section className="card">
-        <div className="card-head"><h3><Wand2 size={16} aria-hidden="true" /> Describe the test</h3></div>
+        <div className="card-head"><h3>Describe the test</h3></div>
         <form className="form-stack" onSubmit={onDraft}>
           <div className="form-row">
             <label className="field">
@@ -249,7 +249,7 @@ export default function TestStudio({ onNavigate }) {
           </label>
           <div className="row">
             <button type="submit" className="btn btn-primary" disabled={!project || busy === 'draft' || instruction.trim().length < 3}>
-              <Sparkles size={16} /> {busy === 'draft' ? 'Reading the page and writing steps…' : 'Write the steps'}
+              {busy === 'draft' ? 'Reading the page and writing steps…' : 'Write the steps'}
             </button>
             <span className="hint">Nothing runs yet: you review every step first.</span>
           </div>
@@ -260,7 +260,7 @@ export default function TestStudio({ onNavigate }) {
       <div className="grid-2">
         <section className="card">
           <div className="card-head">
-            <h3><Lightbulb size={16} aria-hidden="true" /> Suggested tests</h3>
+            <h3>Suggested tests</h3>
             <button type="button" className="btn btn-sm" disabled={!project || busy === 'suggest'} onClick={onSuggest}>
               {busy === 'suggest' ? 'Reading your code and page…' : flows ? 'Suggest again' : 'Suggest from my code'}
             </button>
@@ -286,7 +286,7 @@ export default function TestStudio({ onNavigate }) {
         </section>
 
         <section className="card">
-          <div className="card-head"><h3><FileCode2 size={16} aria-hidden="true" /> Import Playwright tests</h3></div>
+          <div className="card-head"><h3>Import Playwright tests</h3></div>
           <p className="card-sub">Your existing tests become self-healing TestSphere tests. Files are read as text; nothing in them runs.</p>
           <div className="row">
             <label className="btn btn-sm">

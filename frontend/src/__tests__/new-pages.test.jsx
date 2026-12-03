@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const api = vi.hoisted(() => ({
-  getHeals: vi.fn(),
+  getHeals: vi.fn(async () => ({ heals: [], total: 0, pending: 0, approved: 0, rejected: 0 })),
+  getPipelineRuns: vi.fn(async () => []),
   reviewHeal: vi.fn(async () => ({})),
   getIntegrations: vi.fn(async () => [{ provider: 'github', connected: false }]),
   getArtifact: vi.fn(async () => new Blob(['png'])),
@@ -31,11 +32,11 @@ describe('Self-Healing page', () => {
   it('lists heals to review with their evidence and approves one', async () => {
     api.getHeals.mockResolvedValue({ heals: [HEAL], total: 1, pending: 1, approved: 0, rejected: 0 });
     render(<SelfHealing />);
-    const row = (await screen.findByText('Sign in')).closest('tr');
+    expect(await screen.findByText('1 heal to review')).toBeTruthy();
+    const row = (await screen.findByText('Sign in')).closest('li');
     expect(within(row).getByText('#login')).toBeTruthy();
     expect(within(row).getByText('#sign-in')).toBeTruthy();
-    expect(within(row).getByText('Written into the test')).toBeTruthy();
-    expect(within(row).getByText('confidence 95%')).toBeTruthy();
+    expect(within(row).getByText(/Found by its fingerprint, confidence 95%\. Written into the test\./)).toBeTruthy();
     fireEvent.click(within(row).getByRole('button', { name: 'Approve heal of #login' }));
     await waitFor(() => expect(api.reviewHeal).toHaveBeenCalledWith(11, '#login', 'approve'));
     expect(api.getHeals).toHaveBeenCalledTimes(2); // reloaded after the decision
@@ -46,8 +47,9 @@ describe('Self-Healing page', () => {
       total: 1, pending: 0, approved: 0, rejected: 1 });
     render(<SelfHealing />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Rejected' }));
-    const row = (await screen.findByText('Sign in')).closest('tr');
-    expect(within(row).getByText('rejected')).toBeTruthy();
+    expect(screen.getByText('All 1 heal reviewed')).toBeTruthy();
+    const row = (await screen.findByText('Sign in')).closest('li');
+    expect(within(row).getByText(/^Rejected by ann/)).toBeTruthy();
     expect(within(row).queryByRole('button', { name: /Reject heal/ })).toBeNull();
     expect(within(row).getByRole('button', { name: 'Approve heal of #login' })).toBeTruthy();
   });
@@ -76,25 +78,39 @@ describe('Test Runs page', () => {
     const onNavigate = vi.fn();
     ws.current = { pipelineRuns: runs, projects: [{ id: 1, name: 'Shop' }, { id: 2, name: 'Blog' }] };
     render(<TestRuns onNavigate={onNavigate} />);
-    expect(screen.getByText('#8')).toBeTruthy();
-    expect(screen.getByText('3 failed')).toBeTruthy();
+    expect(screen.getByText('Run 8')).toBeTruthy();
+    expect(screen.getByText('3 of 10 tests failed')).toBeTruthy(); // the result as a sentence
     expect(screen.getByText('GitHub push')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Passed' }));
-    expect(screen.queryByText('#8')).toBeNull();
+    expect(screen.queryByText('Run 8')).toBeNull();
     fireEvent.click(screen.getByRole('row', { name: 'Open run 7' }));
     expect(onNavigate).toHaveBeenCalledWith('runs', { tab: '7' });
   });
 });
 
 describe('Sidebar', () => {
-  it('navigates, opens the AI Agents group and shows the real GitHub state', async () => {
+  it('lists six pages in the order people use them, the current one marked', async () => {
     const onNavigate = vi.fn();
     render(<Sidebar page="studio" onNavigate={onNavigate} open={false} onClose={vi.fn()} />);
-    // The group of the current page is open, and its page is marked current
+    const main = screen.getByRole('navigation', { name: 'Main' });
+    expect(within(main).getAllByRole('button').map((b) => b.textContent))
+      .toEqual(['Dashboard', 'Projects', 'Runs', 'Self-Healing', 'Security', 'Test Studio']);
     expect(screen.getByRole('button', { name: 'Test Studio' }).getAttribute('aria-current')).toBe('page');
-    fireEvent.click(screen.getByRole('button', { name: 'Self-Healing' }));
-    expect(onNavigate).toHaveBeenCalledWith('healing');
-    expect(await screen.findByRole('button', { name: 'Connect GitHub' })).toBeTruthy();
-    expect(screen.queryByText(/upgrade|pro plan/i)).toBeNull(); // no plan that does not exist
+    fireEvent.click(screen.getByRole('button', { name: 'Runs' }));
+    expect(onNavigate).toHaveBeenCalledWith('runs');
+    // No promotional card in the navigation
+    expect(screen.queryByText(/connect github|upgrade|pro plan/i)).toBeNull();
+  });
+
+  it('shows how many heals wait for a decision', async () => {
+    api.getHeals.mockResolvedValueOnce({ heals: [], total: 3, pending: 2, approved: 1, rejected: 0 });
+    render(<Sidebar page="home" onNavigate={vi.fn()} open={false} onClose={vi.fn()} />);
+    expect(await screen.findByRole('button', { name: /^Self-Healing\W+2 to review$/ })).toBeTruthy();
+  });
+
+  it('ends the drawer with Settings, Audit log and Privacy', () => {
+    render(<Sidebar page="healing" onNavigate={vi.fn()} open onClose={vi.fn()} />);
+    const more = screen.getByRole('navigation', { name: 'More' });
+    expect(within(more).getAllByRole('button').map((b) => b.textContent)).toEqual(['Settings', 'Audit log', 'Privacy']);
   });
 });

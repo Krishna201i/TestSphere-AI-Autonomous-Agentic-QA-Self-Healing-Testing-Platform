@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Share2, X } from 'lucide-react';
+import { Copy, X } from 'lucide-react';
 import { createRunShare, getRunShares, revokeRunShare } from '../services/api';
 import { toDate } from '../lib/derive';
 
@@ -55,7 +55,7 @@ export default function ShareReport({ runId }) {
   return (
     <section className="card" aria-labelledby="share-title">
       <div className="card-head">
-        <h3 id="share-title"><Share2 size={18} /> Share this report</h3>
+        <h3 id="share-title">Share this report</h3>
         <button type="button" className="btn btn-sm" onClick={create} disabled={busy}>{busy ? 'Creating…' : 'Create read-only link'}</button>
       </div>
       <p className="hint m-0">Anyone with the link sees this run's report (summary, failures with screenshots, all tests) for 7 days, without signing in. Nothing else of your account is visible. You can revoke it at any time.</p>

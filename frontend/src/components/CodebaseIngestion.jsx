@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { FolderGit2 } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import { timeAgo } from '../lib/derive';
 import Pager from './Pager';
@@ -121,8 +120,7 @@ export default function CodebaseIngestion() {
   return (
     <section className="card" id="ingestion">
       <div className="card-head">
-        <h3><FolderGit2 size={18} aria-hidden="true" />Codebase Ingestion</h3>
-        <span className="pill gray">1 · Ingest</span>
+        <h3>Your codebase</h3>
       </div>
       <form className="form-row" onSubmit={onSubmit}>
         <label className="field wide">

@@ -79,6 +79,10 @@ class TestWorkflowConverters(unittest.TestCase):
         self.assertEqual(step.target.primary_locator, "#msg")
         self.assertEqual(step.expected, "Welcome")
 
+        # A check written as "Check …" is not prefixed with "Check:" twice
+        written = Assertion(type=AssertionType.ELEMENT_CONTAINS_TEXT, target="#c", expected="1", description="Check the cart shows 1")
+        self.assertEqual(map_assertion_to_engine(written).target.description, "Check: the cart shows 1")
+
         visible_assertion = Assertion(
             type=AssertionType.ELEMENT_VISIBLE,
             target="#login-btn",
