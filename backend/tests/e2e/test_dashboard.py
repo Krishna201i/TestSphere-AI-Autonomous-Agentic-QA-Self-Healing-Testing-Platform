@@ -135,7 +135,7 @@ def test_privacy_notice_is_reachable_before_sign_in(server, browser):
     assert page.get_by_role("button", name="Try it as a guest").count() == 1
     if SHOTS:
         page.screenshot(path=str(SHOTS / "sign-in.png"))
-    page.get_by_role("button", name="Continue with phone").click()
+    page.get_by_role("button", name="Use a phone number instead").click()
     page.get_by_label("Phone number").wait_for()
     assert page.get_by_role("button", name="Send code").count() == 1
     page.get_by_role("button", name="Back to sign in").click()
@@ -214,7 +214,7 @@ def test_a_running_pipeline_shows_its_step_on_projects(server, browser):
     page.wait_for_selector(".run-sheet")
     assert "Testing Shop: step 4 of 9, Execute" in page.locator(".run-sheet").inner_text()
     assert page.locator(".run-sheet").get_by_role("button", name="Cancel run").count() == 1
-    assert page.locator(".run-sheet").get_by_role("button", name="Open run 7").count() == 1
+    assert page.locator(".run-sheet").get_by_role("button", name="Open run #7").count() == 1
     page.close()
 
 

@@ -8,7 +8,7 @@ import Pager from '../components/Pager';
 
 // Shown first when present; any other kind the server records follows
 const COMMON_KINDS = ['scan', 'approval', 'retest', 'qa', 'pipeline', 'deploy', 'execution'];
-const KIND_LABEL = { all: 'All', scan: 'Scans', approval: 'Approvals', retest: 'Retests', qa: 'QA runs', pipeline: 'Runs',
+const KIND_LABEL = { all: 'All', scan: 'Scans', approval: 'Approvals', retest: 'Retests', qa: 'Single tests', pipeline: 'Runs',
   deploy: 'Deploys', execution: 'Test results', heal: 'Heals', patch: 'Patches', ingest: 'Codebase', visual: 'Visual' };
 const kindLabel = (k) => KIND_LABEL[k] || k.charAt(0).toUpperCase() + k.slice(1);
 
@@ -32,7 +32,7 @@ export default function AuditLogs({ params }) {
         at: e.completed_at || e.created_at,
         kind: 'execution',
         level: e.status === 'FAILED' ? 'error' : e.status === 'HEALED' ? 'warn' : e.status === 'PASSED' ? 'success' : 'info',
-        message: `${nameOf(e.test_case_id)}: ${e.status.toLowerCase()}${e.error_message ? `. ${e.error_message}` : ''} (execution ${e.id})`,
+        message: `${nameOf(e.test_case_id)}: ${e.status.toLowerCase()}${e.error_message ? `. ${e.error_message}` : ''} (result #${e.id})`,
       }));
     // QA runs started from the dashboard are already audited server-side
     const audited = new Set(audit.filter((a) => a.kind === 'qa' && a.ref).map((a) => `exec-${a.ref}`));
@@ -86,7 +86,7 @@ export default function AuditLogs({ params }) {
           </div>
         </div>
         <div className="muted small">{shown.length} of {entries.length} entries</div>
-        {shown.length === 0 ? <div className="empty">Nothing matches.</div> : (
+        {shown.length === 0 ? <div className="empty">Nothing matches this filter.{(kind !== 'all' || query) && <> <button type="button" className="btn btn-sm" onClick={() => { setKind('all'); setQuery(''); }}>Show all</button></>}</div> : (
           <ul className="timeline">
             {paged.items.map((e) => (
               <li key={e.id}>

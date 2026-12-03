@@ -464,7 +464,7 @@ function RunHeader({ project, run, onRun, busy, onCancel }) {
   let headline = <RunHeadline run={run} />;
   if (!run) headline = 'Not run yet';
   else if (active) headline = `Testing… step ${Math.min(finished + 1, total)} of ${total}`;
-  const when = run ? `Run ${run.id}, ${timeAgo(run.started_at || run.created_at)}.` : '';
+  const when = run ? `Run #${run.id}, ${timeAgo(run.started_at || run.created_at)}.` : '';
   return (
     <div className={`run-banner ${active ? 'running' : run?.status || 'idle'}`}>
       <div className="min-w-0">

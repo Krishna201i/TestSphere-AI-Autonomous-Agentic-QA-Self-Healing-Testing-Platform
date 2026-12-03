@@ -30,7 +30,7 @@ export function PrivacyNotice() {
         <h3>Your account</h3>
         <p>E-mail address, display name and profile picture from your sign-in provider, the profile details you enter, and when you signed up and last signed in.</p>
         <h3>Your work</h3>
-        <p>Projects, target URLs, test cases and their results, pipeline runs, security findings, repository blueprints and the audit trail of what you did. Only you can see them.</p>
+        <p>Projects, target URLs, test cases and their results, runs, security findings, the summary of your repository and the audit trail of what you did. Only you can see them.</p>
         <h3>What we do not store</h3>
         <p>Your password (Firebase Authentication handles it), and nothing from the sites you test beyond what the results need.</p>
       </section>

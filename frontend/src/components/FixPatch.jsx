@@ -6,7 +6,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Copy, Download, ExternalLink, FileDiff, GitBranch, GitPullRequest, TriangleAlert } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import { createFixPatch, downloadFixPatch, getFixPatch, getFixPatches, openPullRequest } from '../services/api';
-import { timeAgo } from '../lib/derive';
+import { plural, timeAgo } from '../lib/derive';
 
 const hostOf = (url) => {
   try {
@@ -197,7 +197,7 @@ export default function FixPatchCard({ targetUrl }) {
               <li key={p.id}>
                 <button type="button" className="link-btn" onClick={() => downloadFixPatch(p.id).then((b) => saveBlob(b, `testsphere-fix-${p.id}.patch`)).catch((err) => setError(`Download of patch #${p.id} failed: ${err.message}`))}>
                   #{p.id}
-                </button> · {p.files.length} file(s) · {timeAgo(p.created_at)}
+                </button> · {plural(p.files.length, 'file')} · {timeAgo(p.created_at)}
               </li>
             ))}
           </ul>
@@ -242,7 +242,7 @@ export function RunFixProposal({ patchId }) {
         <>
           {forSuite && patch.suite && (
             <p className="card-sub">
-              {patch.suite.tests} test(s) that passed this run and are trusted, exported as plain Playwright files
+              {plural(patch.suite.tests, 'test')} that passed this run and are trusted, exported as plain Playwright files
               in <span className="mono">testsphere/</span>
               {patch.suite.verified ? <> ({patch.suite.verified} also shown to fail on a broken copy of their page)</> : null}
               {patch.suite.workflow ? <>, with a GitHub Actions workflow that runs them on every push</> : null}.

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useWorkspace } from '../state/Workspace';
-import { timeAgo } from '../lib/derive';
+import { plural, timeAgo } from '../lib/derive';
 import Pager from './Pager';
 import { usePaged } from '../lib/usePaged';
 
@@ -47,7 +47,7 @@ function BlueprintView({ bp }) {
           <h4 className="section-title mt-3">Existing test suites</h4>
           {bp.test_suites.length ? (
             <ul className="small list">
-              {bp.test_suites.map((s) => <li key={s.framework}><b>{s.framework}</b>: {s.files} file(s) <span className="muted mono">{s.examples.slice(0, 2).join(', ')}</span></li>)}
+              {bp.test_suites.map((s) => <li key={s.framework}><b>{s.framework}</b>: {plural(s.files, 'file')} <span className="muted mono">{s.examples.slice(0, 2).join(', ')}</span></li>)}
             </ul>
           ) : <span className="muted small">No tests found</span>}
           <h4 className="section-title mt-3">Entry points</h4>

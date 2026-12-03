@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useWorkspace } from '../state/Workspace';
-import { byTier, confidenceLabel, tierCounts, timeAgo, urlError } from '../lib/derive';
+import { byTier, confidenceLabel, plural, tierCounts, timeAgo, urlError } from '../lib/derive';
 import FindingEvidence, { TierPill } from '../components/FindingEvidence';
 import ActiveTargets from '../components/ActiveTargets';
 import { selectableRow } from '../lib/a11y';
@@ -39,7 +39,6 @@ export default function AttackerAgent({ onNavigate }) {
     }
   }
 
-  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const where = lastScan ? (lastScan.final_url || lastScan.url).replace(/^https?:\/\//, '') : '';
 
   const scanForm = (
@@ -73,7 +72,7 @@ export default function AttackerAgent({ onNavigate }) {
         {ws.system?.passive_any_host
           ? <>A passive scan makes one normal page request and sends no attacks, so it works on any public site. Active scans
             run only on sites you own: add and verify them under <b>Sites for active testing</b> below.</>
-          : <>In scope on this backend: <b>{ws.system?.scan_scope ? ws.system.scan_scope.join(', ') : 'unknown (backend offline or outdated)'}</b>.
+          : <>This server may scan: <b>{ws.system?.scan_scope ? ws.system.scan_scope.join(', ') : 'unknown (the server didn’t say)'}</b>.
             To scan another site you own, add it under <b>Sites for active testing</b> below.</>}
       </div>
     </section>

@@ -20,7 +20,7 @@ import {
 import RunTrace from '../components/RunTrace';
 import { RunHeadline } from '../components/Verdict';
 import { STEPS } from './Home';
-import { SCHEDULES, timeAgo, timeUntil, urlError } from '../lib/derive';
+import { SCHEDULES, plural, timeAgo, timeUntil, urlError } from '../lib/derive';
 import { usePaged } from '../lib/usePaged';
 import Pager from '../components/Pager';
 
@@ -92,7 +92,7 @@ function QuickRun({ onStarted }) {
           <input className="input" value={form.repo_url} onChange={(e) => setForm({ ...form, repo_url: e.target.value })} placeholder="https://github.com/you/app" />
         </label>
         <button className="btn btn-primary" type="submit" disabled={busy || profile.test_types.length === 0}>
-          <Play size={16} /> {busy ? 'Starting…' : 'Run pipeline'}
+          <Play size={16} /> {busy ? 'Starting…' : 'Run now'}
         </button>
       </form>
       <details className="run-settings">
@@ -131,7 +131,7 @@ function ActiveRun({ run, onOpen, onCancelled }) {
   const at = stages.findIndex((st) => st.status === 'running');
 
   async function cancel() {
-    if (!window.confirm(`Cancel run ${run.id}? Tests not run yet are skipped, and the run cannot be resumed.`)) return;
+    if (!window.confirm(`Cancel run #${run.id}? Tests not run yet are skipped, and the run cannot be resumed.`)) return;
     setError(null);
     setCancelling(true);
     try {
@@ -153,7 +153,7 @@ function ActiveRun({ run, onOpen, onCancelled }) {
       </p>
       <RunTrace steps={STEPS} run={run} />
       <div className="row">
-        <button type="button" className="btn btn-sm" onClick={() => onOpen(run.id)}>Open run {run.id}</button>
+        <button type="button" className="btn btn-sm" onClick={() => onOpen(run.id)}>Open run #{run.id}</button>
         <button type="button" className="btn btn-sm btn-danger" onClick={cancel} disabled={cancelling}>
           <X size={13} /> {cancelling ? 'Cancelling…' : 'Cancel run'}
         </button>
@@ -391,7 +391,7 @@ function ProjectDatabase({ project, onChanged }) {
           {info.tables?.length > 0 && (
             <ul className="plain-list small">
               {info.tables.slice(0, 12).map((t) => (
-                <li key={t.name}><span className="mono">{t.name}</span> <span className="muted">· {t.rows} row(s) · {t.columns.length} column(s)</span></li>
+                <li key={t.name}><span className="mono">{t.name}</span> <span className="muted">· {plural(t.rows, 'row')} · {plural(t.columns.length, 'column')}</span></li>
               ))}
               {info.tables.length > 12 && <li className="muted">and {info.tables.length - 12} more</li>}
             </ul>
@@ -464,7 +464,7 @@ function ProjectRow({ project, latest, onRun, onChanged, onDeployed }) {
           {latest ? (
             <>
               <div className="strong">{active ? 'Testing…' : <RunHeadline run={latest} />}</div>
-              <div className="small muted"><a href={`#/runs/${latest.id}`}>Run {latest.id}</a>, {timeAgo(latest.finished_at || latest.started_at || latest.created_at)}</div>
+              <div className="small muted"><a href={`#/runs/${latest.id}`}>Run #{latest.id}</a>, {timeAgo(latest.finished_at || latest.started_at || latest.created_at)}</div>
             </>
           ) : project.last_run_status ? <RunStatus status={project.last_run_status} /> : <span className="muted small">Never run</span>}
         </td>

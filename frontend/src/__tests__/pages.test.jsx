@@ -128,7 +128,7 @@ describe('RunDetail', () => {
       llm_usage: { calls: 3, input_tokens: 9000, output_tokens: 3500, limit: 300000, budget_exhausted: false },
     }));
     render(<RunDetail params={{ tab: '9' }} onNavigate={vi.fn()} />);
-    expect(await screen.findByRole('heading', { name: 'Shop, run 9' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Shop, run #9' })).toBeTruthy();
     expect(screen.getByText('2 of 2')).toBeTruthy(); // passed, in the run's numbers
     expect(screen.getByText('Log in')).toBeTruthy();
     expect(screen.getByText('Healed', { selector: '.verdict-word' })).toBeTruthy(); // a passing test that healed reads as healed

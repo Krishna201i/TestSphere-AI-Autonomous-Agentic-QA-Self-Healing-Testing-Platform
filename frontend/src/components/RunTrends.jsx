@@ -270,7 +270,7 @@ export default function RunTrends({ projectId = '' }) {
           <ul className="timeline">
             {regressionPage.items.map((g) => (
               <li key={`${g.run.id}-${g.kind}-${g.name}`}>
-                <span className="when"><a href={`#/runs/${g.run.id}`}>Run {g.run.id}</a><br />{timeAgo(g.run.finished_at)}</span>
+                <span className="when"><a href={`#/runs/${g.run.id}`}>Run #{g.run.id}</a><br />{timeAgo(g.run.finished_at)}</span>
                 <span className="mark error" />
                 <span className="cell-wrap"><span className="kind">{g.kind}, {g.run.project_name}</span>{g.name}: {g.was} → <b>{g.now}</b>{g.error ? <div className="small muted">{g.error.split('\n')[0]}</div> : null}</span>
               </li>

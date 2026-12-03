@@ -64,6 +64,9 @@ export function healthStats(samples = []) {
   };
 }
 
+/** "1 test", "3 tests" ("1 fix", "2 fixes" with *many*): a count with its noun in agreement. */
+export const plural = (n, word, many) => `${n} ${n === 1 ? word : many || `${word}s`}`;
+
 export const pct = (v, digits = 1) => (v == null ? '—' : `${(v * 100).toFixed(digits)}%`);
 
 export const DEPLOY_ACTIVE = ['queued', 'deploying', 'verifying', 'rolling_back'];

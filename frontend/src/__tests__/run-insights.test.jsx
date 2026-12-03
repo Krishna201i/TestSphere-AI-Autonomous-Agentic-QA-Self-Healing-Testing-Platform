@@ -84,7 +84,7 @@ describe('RunDetail in depth', () => {
 
   it('shows results by kind and page, what to do next, the page audit, findings and timing', async () => {
     render(<RunDetail params={{ tab: '7' }} onNavigate={vi.fn()} />);
-    await screen.findByRole('heading', { name: 'Shop, run 7' });
+    await screen.findByRole('heading', { name: 'Shop, run #7' });
     expect(screen.getByRole('heading', { name: /Results by kind of test/ })).toBeTruthy();
     expect(screen.getByRole('heading', { name: /Coverage by page/ })).toBeTruthy();
     expect(screen.getByText('Fix 1 failing test')).toBeTruthy();
@@ -101,7 +101,7 @@ describe('RunDetail in depth', () => {
 
   it('narrows the test list by result, search and kind', async () => {
     render(<RunDetail params={{ tab: '7' }} onNavigate={vi.fn()} />);
-    await screen.findByRole('heading', { name: 'Shop, run 7' });
+    await screen.findByRole('heading', { name: 'Shop, run #7' });
     const list = () => screen.getByRole('heading', { name: 'Tests' }).closest('section');
     fireEvent.click(within(list()).getByRole('button', { name: 'Failed' }));
     expect(within(list()).getAllByRole('row')).toHaveLength(3); // header + 2 failures

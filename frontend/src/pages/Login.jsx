@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
-import {
-  ArrowRight, Eye, EyeOff, Github, Lock, Mail, Phone, RefreshCw, Stethoscope, User, UserPlus,
-} from 'lucide-react';
+import { Eye, EyeOff, Github, RefreshCw } from 'lucide-react';
 import { authMessage, useAuth } from '../state/Auth';
 import { Logo } from '../components/TopNav';
 import { API_BASE_LABEL } from '../services/api';
@@ -39,7 +37,7 @@ function SampleRun() {
   );
 }
 
-function AuthShell({ children, top = null }) {
+function AuthShell({ children }) {
   return (
     <div className="auth-screen">
       <aside className="auth-aside" aria-label="About TestSphere">
@@ -51,7 +49,6 @@ function AuthShell({ children, top = null }) {
         <SampleRun />
       </aside>
       <main className="auth-main">
-        {top && <div className="auth-top">{top}</div>}
         <div className="auth-mobile-brand"><Brand /></div>
         <div className="auth-card">
           {children}
@@ -91,7 +88,7 @@ export function AuthGate() {
       <div className="auth-center">
         <div className="auth-card">
           <Brand />
-          <div className="empty" role="status">Connecting to the backend…</div>
+          <div className="empty" role="status">Connecting to TestSphere…</div>
         </div>
       </div>
     );
@@ -100,11 +97,13 @@ export function AuthGate() {
     return (
       <AuthShell>
         <div className="auth-heading">
-          <h1>{auth.status === 'offline' ? 'Backend unreachable' : 'Sign-in is not configured'}</h1>
-          <p>{auth.status === 'offline' ? 'The dashboard cannot reach its API.' : 'This server has sign-in turned on but is missing its settings.'}</p>
+          <h1>{auth.status === 'offline' ? 'Can’t reach TestSphere' : 'Sign-in isn’t set up on this server'}</h1>
+          <p>{auth.status === 'offline'
+            ? 'The server isn’t answering. Check your connection, then try again.'
+            : 'The server requires sign-in but is missing its Firebase settings. Whoever runs it needs to add them.'}</p>
         </div>
         <div className="subbox small cell-wrap">{auth.error}</div>
-        {auth.status === 'offline' && <p className="hint m-0">API: <span className="mono">{API_BASE_LABEL}</span></p>}
+        {auth.status === 'offline' && <p className="hint m-0">Server address: <span className="mono">{API_BASE_LABEL}</span></p>}
         <button type="button" className="btn" onClick={auth.retry}><RefreshCw size={16} /> Try again</button>
       </AuthShell>
     );
@@ -112,7 +111,7 @@ export function AuthGate() {
   return <Login />;
 }
 
-/** "Connection check": shows exactly which piece of sign-in is broken. */
+/** "Trouble signing in?": shows exactly which piece of sign-in is broken. */
 function Diagnostics() {
   const { diagnose } = useAuth();
   const [rows, setRows] = useState(null);
@@ -127,9 +126,9 @@ function Diagnostics() {
   }
   return (
     <>
-      <button type="button" className="link-btn" onClick={run} disabled={busy}>
-        <Stethoscope size={14} aria-hidden="true" /> {busy ? 'Checking…' : 'Connection check'}
-      </button>
+      <span>Trouble signing in?{' '}
+        <button type="button" className="link-btn" onClick={run} disabled={busy}>{busy ? 'Checking…' : 'Check the connection'}</button>
+      </span>
       {rows && (
         <dl className="kv small auth-diag">
           {rows.map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd className="cell-wrap">{v}</dd></React.Fragment>)}
@@ -140,10 +139,10 @@ function Diagnostics() {
 }
 
 const HEADINGS = {
-  signin: ['Welcome back', 'Sign in to see your projects and runs.'],
-  signup: ['Create your account', 'Start testing a site in a few minutes'],
-  reset: ['Reset your password', 'We will email you a link to choose a new one'],
-  phone: ['Sign in with your phone', 'We will text you a 6-digit code'],
+  signin: 'Sign in to TestSphere',
+  signup: 'Create your account',
+  reset: 'Reset your password',
+  phone: 'Sign in with your phone',
 };
 
 function Login() {
@@ -209,14 +208,16 @@ function Login() {
     setCodeSent(false);
   }
 
-  const [title, subtitle] = HEADINGS[mode];
-  const top = mode === 'signup'
-    ? <>Have an account? <button type="button" className="btn btn-sm auth-top-btn" onClick={() => switchTo('signin')}>Sign in</button></>
-    : <>New here? <button type="button" className="btn btn-sm auth-top-btn" onClick={() => switchTo('signup')}>Create account</button></>;
+  const subtitle = {
+    signin: <>New here? <button type="button" className="link-btn" onClick={() => switchTo('signup')}>Create an account</button></>,
+    signup: <>Have an account? <button type="button" className="link-btn" onClick={() => switchTo('signin')}>Sign in</button></>,
+    reset: 'Enter your account’s email. We’ll send you a link to choose a new password.',
+    phone: 'We’ll text you a 6-digit code.',
+  }[mode];
   return (
-    <AuthShell top={top}>
+    <AuthShell>
       <div className="auth-heading">
-        <h1>{title}</h1>
+        <h1>{HEADINGS[mode]}</h1>
         <p>{subtitle}</p>
       </div>
       {sessionNotice && <div className="subbox small cell-wrap bad-text" role="alert">{sessionNotice}</div>}
@@ -247,10 +248,7 @@ function Login() {
               <MicrosoftMark /> Microsoft
             </button>
           </div>
-          <button type="button" className="btn btn-block auth-provider" disabled={busy} onClick={() => switchTo('phone')}>
-            <Phone size={18} aria-hidden="true" /> Continue with phone
-          </button>
-          <div className="auth-or"><span>{mode === 'signup' ? 'or sign up with email' : 'or sign in with email'}</span></div>
+          <div className="auth-or"><span>or use your email</span></div>
         </>
       )}
 
@@ -258,17 +256,15 @@ function Login() {
         <form className="auth-form" onSubmit={onPhoneSubmit}>
           <label className="field">
             Phone number
-            <span className="auth-input">
-              <Phone size={18} aria-hidden="true" />
-              <input className="input" type="tel" value={form.phone} onChange={set('phone')} autoComplete="tel" required
-                placeholder="+91 98765 43210" disabled={codeSent} />
-            </span>
+            <input className="input auth-field" type="tel" value={form.phone} onChange={set('phone')} autoComplete="tel" required
+              placeholder="+91 98765 43210" disabled={codeSent} />
+            <span className="hint">With the country code.</span>
           </label>
           {codeSent && (
             <label className="field">
-              Code from the SMS
-              <input className="input" inputMode="numeric" value={form.code} onChange={set('code')} required
-                autoComplete="one-time-code" maxLength={6} placeholder="123456" />
+              6-digit code
+              <input className="input auth-field" inputMode="numeric" value={form.code} onChange={set('code')} required
+                autoComplete="one-time-code" maxLength={6} />
             </label>
           )}
           {error && <div className="error-text" role="alert">{error}</div>}
@@ -284,49 +280,46 @@ function Login() {
       <form className="auth-form" onSubmit={onSubmit}>
         {mode === 'signup' && (
           <label className="field">
-            <span className="sr-only">Name</span>
-            <span className="auth-input">
-              <User size={18} aria-hidden="true" />
-              <input className="input" value={form.name} onChange={set('name')} autoComplete="name" maxLength={80} placeholder="Your name" />
-            </span>
+            <span>Name <span className="muted">(optional)</span></span>
+            <input className="input auth-field" value={form.name} onChange={set('name')} autoComplete="name" maxLength={80} />
           </label>
         )}
         <label className="field">
-          <span className="sr-only">Email</span>
-          <span className="auth-input">
-            <Mail size={18} aria-hidden="true" />
-            <input className="input" type="email" value={form.email} onChange={set('email')} autoComplete="email" required
-              placeholder="Enter your email" />
-          </span>
+          Email
+          <input className="input auth-field" type="email" value={form.email} onChange={set('email')} autoComplete="email" required
+            placeholder="you@company.com" />
         </label>
         {mode !== 'reset' && (
-          <label className="field">
-            <span className="sr-only">Password</span>
+          <div className="field">
+            <span className="row-between">
+              <label htmlFor="auth-password">Password</label>
+              {mode === 'signin' && (
+                <button type="button" className="link-btn small" onClick={() => switchTo('reset')}>Forgot password?</button>
+              )}
+            </span>
             <span className="auth-input">
-              <Lock size={18} aria-hidden="true" />
-              <input className="input" type={showPassword ? 'text' : 'password'} value={form.password} onChange={set('password')} required
-                minLength={mode === 'signup' ? 6 : undefined} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                placeholder={mode === 'signup' ? 'Choose a password (6+ characters)' : 'Enter your password'} />
+              <input id="auth-password" className="input auth-field" type={showPassword ? 'text' : 'password'} value={form.password}
+                onChange={set('password')} required minLength={mode === 'signup' ? 6 : undefined}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                aria-describedby={mode === 'signup' ? 'auth-password-hint' : undefined} />
               <button type="button" className="auth-reveal" onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}>
                 {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
               </button>
             </span>
-          </label>
+            {mode === 'signup' && <span className="hint" id="auth-password-hint">At least 6 characters.</span>}
+          </div>
         )}
         {mode === 'signin' && (
-          <div className="row-between">
-            <label className="auth-check">
-              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember me
-            </label>
-            <button type="button" className="link-btn small" onClick={() => switchTo('reset')}>Forgot password?</button>
-          </div>
+          <label className="auth-check">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Keep me signed in
+          </label>
         )}
         {error && <div className="error-text" role="alert">{error}</div>}
         {notice && <div className="ok-text small" role="status">{notice}</div>}
         <button type="submit" className="btn btn-primary btn-block auth-submit" disabled={busy}>
-          {mode === 'signin' && <>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={18} aria-hidden="true" /></>}
-          {mode === 'signup' && <><UserPlus size={16} aria-hidden="true" /> {busy ? 'Creating account…' : 'Create account'}</>}
+          {mode === 'signin' && (busy ? 'Signing in…' : 'Sign in')}
+          {mode === 'signup' && (busy ? 'Creating account…' : 'Create account')}
           {mode === 'reset' && (busy ? 'Sending…' : 'Send reset link')}
         </button>
       </form>
@@ -335,20 +328,24 @@ function Login() {
       {(mode === 'reset' || mode === 'phone') && (
         <button type="button" className="link-btn small self-center" onClick={() => switchTo('signin')}>Back to sign in</button>
       )}
-      {mode === 'signin' && (
-        <p className="hint m-0 self-center">
-          <button type="button" className="link-btn" disabled={busy} onClick={() => attempt(signInAsGuest)}>
-            <User size={14} aria-hidden="true" /> Try it as a guest
-          </button>{' '}
-          (no account; your work is lost when you sign out)
-        </p>
+      {(mode === 'signin' || mode === 'signup') && (
+        <ul className="auth-alt">
+          <li><button type="button" className="link-btn" disabled={busy} onClick={() => switchTo('phone')}>Use a phone number instead</button></li>
+          {mode === 'signin' && (
+            <li>
+              <button type="button" className="link-btn" disabled={busy} onClick={() => attempt(signInAsGuest)}>Try it as a guest</button>
+              <span className="hint">No account needed. Your work is deleted when you sign out.</span>
+            </li>
+          )}
+        </ul>
       )}
 
-      <p className="auth-legal">
-        By continuing, you agree to{' '}
-        <button type="button" className="link-btn" onClick={() => { window.location.hash = '/privacy'; }}>how we handle your data</button>.
-      </p>
-      <div className="auth-foot"><Diagnostics /></div>
+      <footer className="auth-foot">
+        <p>By {mode === 'signup' ? 'creating an account' : 'signing in'}, you agree to{' '}
+          <button type="button" className="link-btn" onClick={() => { window.location.hash = '/privacy'; }}>how we handle your data</button>.
+        </p>
+        <Diagnostics />
+      </footer>
     </AuthShell>
   );
 }

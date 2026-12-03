@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Check, Clock3 } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
-import { timeAgo } from '../lib/derive';
+import { plural, timeAgo } from '../lib/derive';
 
 /**
  * Two-column diff: observed (removed + context) vs proposed (added + context).
@@ -29,7 +29,7 @@ export function DiffView({ diff, leftTitle = 'Observed', rightTitle = 'Proposed 
             <span>{d.text}</span>
           </div>
         ))}
-        {hidden > 0 && <div className="diff-more">… {hidden} more unchanged header(s)</div>}
+        {hidden > 0 && <div className="diff-more">… {plural(hidden, 'more unchanged header')}</div>}
       </div>
     </div>
   );

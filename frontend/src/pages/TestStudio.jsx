@@ -5,7 +5,7 @@ import {
   draftStudioTest, exportPlaywright, getStudioTests, importPlaywright, importPlaywrightRepo, planAndExecute, saveStudioTest,
   suggestStudioFlows, updateStudioTest, verifyStudioSteps,
 } from '../services/api';
-import { timeAgo } from '../lib/derive';
+import { plural, timeAgo } from '../lib/derive';
 
 // The actions a step may use (backend: app/services/test_studio.py ACTIONS)
 export const ACTIONS = [
@@ -159,7 +159,7 @@ export default function TestStudio({ onNavigate }) {
   const onImportRepo = () => act('import', async () => setImported(await importPlaywrightRepo(project.id)));
   const reviewImported = (t) => {
     setDraft({ name: t.name, instruction: null, steps: editable(t.steps), source: 'import',
-      note: t.not_imported.length ? `${t.not_imported.length} line(s) of the original test could not be imported; add them as steps if they matter.` : null,
+      note: t.not_imported.length ? `${plural(t.not_imported.length, 'line')} of the original test could not be imported. Add them as steps if they matter.` : null,
       not_covered: t.not_imported, problems: t.problems, quarantine: t.quarantine, editingId: null });
     window.scrollTo({ top: 0 });
   };
@@ -300,14 +300,14 @@ export default function TestStudio({ onNavigate }) {
           </div>
           {imported && imported.files.map((f) => (
             <div key={f.file} className="stack-sm">
-              <span className="mono small">{f.file}{f.skipped_tests ? ` · ${f.skipped_tests} skipped test(s) left out` : ''}</span>
+              <span className="mono small">{f.file}{f.skipped_tests ? ` · ${plural(f.skipped_tests, 'skipped test')} left out` : ''}</span>
               <ul className="feed rich">
                 {f.tests.map((t) => (
                   <li key={t.name}>
                     <FileCode2 size={16} aria-hidden="true" />
                     <span className="stack-sm">
                       <b>{t.name}</b>
-                      <span className="hint">{t.steps.length} step(s){t.not_imported.length ? ` · ${t.not_imported.length} line(s) not imported` : ''}
+                      <span className="hint">{plural(t.steps.length, 'step')}{t.not_imported.length ? ` · ${plural(t.not_imported.length, 'line')} not imported` : ''}
                         {t.quarantine ? ' · will be quarantined' : ''}</span>
                     </span>
                     <button type="button" className="btn btn-sm" onClick={() => reviewImported(t)} aria-label={`Review ${t.name}`}>Review</button>

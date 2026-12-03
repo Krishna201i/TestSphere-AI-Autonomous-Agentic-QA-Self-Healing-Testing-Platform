@@ -90,7 +90,7 @@ describe('RunFixProposal', () => {
     const view = render(<RunFixProposal patchId={11} />);
     await flush();
     expect(view.getByRole('heading', { name: /Browser tests ready to commit/ })).toBeTruthy();
-    expect(view.container.textContent).toMatch(/6 test\(s\) that passed this run/);
+    expect(view.container.textContent).toMatch(/6 tests that passed this run/);
     expect(view.container.textContent).toMatch(/4 also shown to fail on a broken copy/);
     expect(view.container.textContent).toMatch(/GitHub Actions workflow/);
   });

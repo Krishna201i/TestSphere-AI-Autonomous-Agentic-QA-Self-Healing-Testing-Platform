@@ -279,7 +279,7 @@ function ExecutionDetail({ test, onQuarantine, onVisualAccepted }) {
         </ol>
       ) : (
         <div className="empty">
-          <span className="empty-title">No step details for this execution</span>
+          <span className="empty-title">No step details for this test</span>
           It ran before step recording was added, or the browser could not start.
           {ex.error_message && <span className="small cell-wrap">{ex.error_message}</span>}
         </div>
@@ -403,7 +403,7 @@ export default function RunDetail({ params, onNavigate }) {
       <header className="run-sheet">
         <div className="project-meta">
           <div className="min-w-0">
-            <h1 className="run-title">{run.project_name}, run {run.id}</h1>
+            <h1 className="run-title">{run.project_name}, run #{run.id}</h1>
             <p className="small muted m-0" title={toDate(run.started_at || run.created_at).toLocaleString()}>{startedBy}</p>
           </div>
           <div className="page-actions">
@@ -506,7 +506,7 @@ export default function RunDetail({ params, onNavigate }) {
               </div>
             </div>
           )}
-          {tests.length === 0 ? <div className="empty">{ACTIVE.includes(run.status) ? 'Tests appear here as they run.' : 'This run did not reach test execution.'}</div> : shown.length === 0 ? (
+          {tests.length === 0 ? <div className="empty">{ACTIVE.includes(run.status) ? 'Tests appear here as they run.' : 'This run stopped before any test ran.'}</div> : shown.length === 0 ? (
             <div className="empty">No test matches these filters.
               <button type="button" className="btn btn-sm" onClick={() => setFilter({ kind: 'all', result: 'all', query: '' })}>Show all tests</button>
             </div>

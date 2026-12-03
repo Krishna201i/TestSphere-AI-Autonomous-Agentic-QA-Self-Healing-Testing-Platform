@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import { getHeals, reviewHeal } from '../services/api';
-import { pct, timeAgo } from '../lib/derive';
+import { plural, pct, timeAgo } from '../lib/derive';
 import { usePaged } from '../lib/usePaged';
 import Pager from '../components/Pager';
 import { Screenshot } from './RunDetail';
@@ -16,7 +16,6 @@ const strategyOf = (h) => {
   const kind = String(h.strategy || '').replace(/\[\d+\]$/, '');
   return STRATEGY[kind] || kind;
 };
-const plural = (n, word) => `${n} ${n === 1 ? word : `${word}s`}`;
 
 /** "1 heal to review" or "All 4 heals reviewed": what the page asks of you. */
 function Headline({ data }) {
@@ -58,7 +57,7 @@ export default function SelfHealing() {
       <div className="page-title">
         <div>
           <h1>Self-Healing</h1>
-          <p>Every broken locator the agents repaired during a run. Approve a heal to keep it in the test; reject one that
+          <p>Every step that broke because a page changed, and how TestSphere repaired it. Approve a heal to keep it in the test; reject one that
             reached the wrong element, and that step stops healing until you update it, so it can never pass on the wrong element.</p>
         </div>
       </div>
@@ -80,8 +79,9 @@ export default function SelfHealing() {
         {error && <div className="alert-banner inline" role="alert">{error}</div>}
         {!data ? <div className="empty" role="status">Loading…</div> : heals.length === 0 ? (
           <div className="empty">
-            <span className="empty-title">{data.total ? 'Nothing here' : 'No heals yet'}</span>
-            {!data.total && 'When a page changes and a locator breaks, the repair shows up here for review.'}
+            <span className="empty-title">{data.total ? 'No heals match this filter' : 'No heals yet'}</span>
+            {data.total ? <button type="button" className="btn btn-sm" onClick={() => setFilter('all')}>Show all heals</button>
+              : 'When a page changes and a test step can no longer find its element, the repair shows up here for review.'}
           </div>
         ) : (
           <ul className="heal-list">

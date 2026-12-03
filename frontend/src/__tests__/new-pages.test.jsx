@@ -78,12 +78,12 @@ describe('Test Runs page', () => {
     const onNavigate = vi.fn();
     ws.current = { pipelineRuns: runs, projects: [{ id: 1, name: 'Shop' }, { id: 2, name: 'Blog' }] };
     render(<TestRuns onNavigate={onNavigate} />);
-    expect(screen.getByText('Run 8')).toBeTruthy();
+    expect(screen.getByText('Run #8')).toBeTruthy();
     expect(screen.getByText('3 of 10 tests failed')).toBeTruthy(); // the result as a sentence
     expect(screen.getByText('GitHub push')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Passed' }));
-    expect(screen.queryByText('Run 8')).toBeNull();
-    fireEvent.click(screen.getByRole('row', { name: 'Open run 7' }));
+    expect(screen.queryByText('Run #8')).toBeNull();
+    fireEvent.click(screen.getByRole('row', { name: 'Open run #7' }));
     expect(onNavigate).toHaveBeenCalledWith('runs', { tab: '7' });
   });
 });

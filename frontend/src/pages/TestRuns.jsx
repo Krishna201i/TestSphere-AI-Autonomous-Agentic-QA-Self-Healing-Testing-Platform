@@ -66,7 +66,7 @@ export default function TestRuns({ onNavigate }) {
         {runs.length === 0 ? (
           <div className="empty">
             <span className="empty-title">{pipelineRuns.length ? 'No runs match' : 'No runs yet'}</span>
-            {!pipelineRuns.length && 'Run the pipeline on your site in Projects; every run is listed here.'}
+            {!pipelineRuns.length && 'Start a run from Projects. Every run is listed here.'}
           </div>
         ) : (
           <div className="table-wrap">
@@ -79,8 +79,8 @@ export default function TestRuns({ onNavigate }) {
                   return (
                     <tr key={r.id} className="selectable" tabIndex={0} onClick={() => onNavigate('runs', { tab: String(r.id) })}
                       onKeyDown={(e) => { if (e.key === 'Enter') onNavigate('runs', { tab: String(r.id) }); }}
-                      aria-label={`Open run ${r.id}`}>
-                      <td className="nowrap">Run {r.id}</td>
+                      aria-label={`Open run #${r.id}`}>
+                      <td className="nowrap">Run #{r.id}</td>
                       <td className="cell-wrap strong">
                         {['queued', 'running'].includes(r.status) ? <span className="muted">Testing…</span> : <RunHeadline run={r} />}
                         {r.summary?.total > 0 && <div className="hint">{pct(runPassRate(r), 0)} passed</div>}
