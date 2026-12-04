@@ -27,6 +27,7 @@ import asyncio
 import logging
 from abc import ABC, abstractmethod
 
+from agents.llm import deadline
 from agents.llm.budget import current_budget
 from agents.llm.config import LLMConfig
 from agents.llm.exceptions import (
@@ -371,6 +372,8 @@ class LLMClientSession:
                     self._config.provider,
                 )
 
+                deadline.check(self._config.provider)  # no attempt starts past the caller's deadline
+
                 # 2. Delegate to provider
                 raw_response = await self._provider.generate(request)
 
@@ -415,6 +418,9 @@ class LLMClientSession:
                     )
                     # A rate limit says how long to wait; retrying sooner fails again
                     if isinstance(exc, LLMRateLimitError) and exc.retry_after:
+                        left = deadline.remaining()
+                        if left is not None and exc.retry_after >= left:
+                            raise  # the wait would outlast the caller's deadline
                         await asyncio.sleep(exc.retry_after)
                 else:
                     logger.error(  # noqa: TRY400 - a provider's rate limit or timeout: its message is the cause

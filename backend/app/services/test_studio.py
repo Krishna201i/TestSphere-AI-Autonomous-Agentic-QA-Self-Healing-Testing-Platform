@@ -345,12 +345,10 @@ async def draft_with_model(instruction: str, analysis: dict[str, Any], llm: Any,
     past ``MAX_STEPS`` are listed in not_covered."""
     import asyncio
 
+    from agents.llm import deadline
     from agents.llm.exceptions import LLMTruncatedError
     from agents.llm.schemas import LLMRequest
     from agents.llm.untrusted import UNTRUSTED_RULE
-
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
 
     async def ask(part: str, position: tuple[int, int], earlier: str) -> list[Answer]:
         request = LLMRequest(prompt=build_prompt(part, analysis, part=position, earlier=earlier),
@@ -358,7 +356,7 @@ async def draft_with_model(instruction: str, analysis: dict[str, Any], llm: Any,
                              reasoning="low")
         try:
             return [parse_answer(await asyncio.wait_for(llm.generate_json(request),
-                                                        timeout=max(deadline - loop.time(), 0)))]
+                                                        timeout=max(deadline.remaining(), 0)))]
         except LLMTruncatedError:
             if (halves := halve(part)) is None:
                 raise
@@ -367,8 +365,9 @@ async def draft_with_model(instruction: str, analysis: dict[str, Any], llm: Any,
             return first + second
 
     parts = split_description(instruction)
-    results = await asyncio.gather(*(ask(part, (n, len(parts)), " ".join(parts[:n - 1]))
-                                     for n, part in enumerate(parts, 1)), return_exceptions=True)
+    with deadline.within(timeout):
+        results = await asyncio.gather(*(ask(part, (n, len(parts)), " ".join(parts[:n - 1]))
+                                         for n, part in enumerate(parts, 1)), return_exceptions=True)
     failures = [r for r in results if isinstance(r, BaseException)]
     if any(not isinstance(f, Exception) for f in failures) or len(failures) == len(results):
         raise failures[0]  # cancelled, or nothing drafted: the rule-based planner answers instead

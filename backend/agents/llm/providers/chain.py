@@ -30,6 +30,7 @@ import logging
 import threading
 import time
 
+from agents.llm import deadline
 from agents.llm.client import LLMClient
 from agents.llm.config import ChainLink, LLMConfig, chain_links
 from agents.llm.exceptions import (
@@ -115,10 +116,14 @@ class ChainProvider(LLMClient):
         order = ready or self._links  # all benched: try them anyway
         failures: list[tuple[str, LLMError]] = []
         for name, provider in order:
+            deadline.check("chain")
             try:
                 response = await provider.generate(request)
             except LLMError as exc:
-                seconds = bench_seconds(exc)
+                left = deadline.remaining()
+                # The caller's budget ran out, not the provider's fault: leave it unbenched
+                spent = isinstance(exc, LLMTimeoutError) and left is not None and left <= 0
+                seconds = 0.0 if spent else bench_seconds(exc)
                 if seconds:
                     bench(name, seconds)
                 level = logging.WARNING if isinstance(exc, LLMAuthenticationError) else logging.INFO

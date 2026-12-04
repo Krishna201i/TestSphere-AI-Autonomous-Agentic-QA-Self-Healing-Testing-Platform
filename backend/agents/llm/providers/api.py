@@ -33,6 +33,7 @@ It is never logged or included in exception messages.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import re
@@ -40,7 +41,7 @@ import time
 
 import httpx
 
-from agents.llm import telemetry
+from agents.llm import deadline, telemetry
 from agents.llm.client import LLMClient
 from agents.llm.config import REASONING_ALLOWANCE, LLMConfig
 from agents.llm.exceptions import (
@@ -278,10 +279,13 @@ class APIProvider(LLMClient):
             headers["Authorization"] = f"Bearer {self._config.api_key}"
 
         payload = self._build_payload(request)
-        try:
+        left = deadline.check(self._label)
+        timeout = self._config.timeout if left is None else min(self._config.timeout, left)
+
+        async def exchange() -> httpx.Response:
             async with httpx.AsyncClient(
                 base_url=self._base_url,
-                timeout=self._config.timeout,
+                timeout=timeout,
                 transport=self._transport,
             ) as http:
                 response = await http.post("/chat/completions", json=payload, headers=headers)
@@ -295,9 +299,14 @@ class APIProvider(LLMClient):
                     payload.pop(self._reasoning_param)
                     payload["max_tokens"] = request.max_tokens or self._config.max_tokens
                     response = await http.post("/chat/completions", json=payload, headers=headers)
-        except httpx.TimeoutException as exc:
+                return response
+
+        try:
+            # The whole exchange (every retry-POST) ends with the deadline, whatever the transport enforces
+            response = await asyncio.wait_for(exchange(), left)
+        except (httpx.TimeoutException, TimeoutError) as exc:
             raise LLMTimeoutError(
-                f"API request timed out after {self._config.timeout}s.",
+                f"API request timed out after {timeout:.0f}s.",
                 provider=self._label,
             ) from exc
         except httpx.RequestError as exc:
