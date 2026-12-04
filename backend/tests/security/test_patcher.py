@@ -308,6 +308,37 @@ def test_fastapi_get_application_factory(tmp_path):
     assert "@application.middleware" not in again.patch and "Content-Security-Policy" in again.patch
 
 
+def test_a_header_removed_in_a_factory_app_is_valid_python(tmp_path):
+    # The two-line removal was indented as one item: its second line stayed at the outer level,
+    # the patch did not compile, and a Server finding on top crashed the whole patch
+    root = write(tmp_path / "repo", {"app/main.py": """
+        from fastapi import FastAPI
+        from fastapi.responses import JSONResponse
+
+
+        def get_application() -> FastAPI:
+            application = FastAPI(title="Conduit")
+
+            @application.get("/")
+            def home():
+                return JSONResponse({"ok": True}, headers={"X-Powered-By": "Express"})
+
+            return application
+
+
+        app = get_application()
+    """})
+    findings = [*HEADERS, finding("SEC-DISCLOSURE", evidence=["x-powered-by: Express"]),
+                finding("SEC-DISCLOSURE", evidence=["server: uvicorn"])]
+    result = build_patch(root, findings, SITE)
+    assert result.files[0].verified is True, result.files[0].check_note
+    git_apply(root, result.patch)
+    from fastapi.testclient import TestClient
+
+    response = TestClient(load(root / "app" / "main.py", "patched_fastapi_factory_removal").app).get("/")
+    assert "x-powered-by" not in response.headers and response.headers["x-frame-options"] == "DENY"
+
+
 def test_typescript_express_patches_are_syntax_checked(tmp_path):
     if not shutil.which("node"):
         pytest.skip("node not installed")
@@ -381,3 +412,16 @@ def test_nextjs_config_with_its_own_headers_is_left_to_a_manual_change(tmp_path)
     result = build_patch(root, HEADERS, SITE)
     assert result.files == []  # never merged into a headers() it did not write
     assert {m.check_id for m in result.manual} == {"SEC-HDR-FRAME", "SEC-HDR-XCTO", "SEC-HDR-REFERRER"}
+
+
+def test_files_python_cannot_parse_are_skipped_by_every_patcher(tmp_path):
+    # A checkout may hold anything. With no uvicorn.run in the app, the Server-header patch
+    # went on through every .py file and crashed with SyntaxError on the first broken one
+    root = write(tmp_path / "repo", {"a_broken.py": "def (:\n", "main.py": FASTAPI_APP})
+    (root / "a_nul.py").write_bytes(b"x = 1\x00\n")
+    findings = [*HEADERS, finding("SEC-DISCLOSURE", evidence=["server: uvicorn"]), finding("SEC-CORS"),
+                finding("SEC-COOKIE-FLAGS", component="https://shop.example/ (cookie: session)")]
+    result = build_patch(root, findings, SITE)
+    assert {a.check_id for a in result.applied} >= {"SEC-HDR-FRAME", "SEC-CORS", "SEC-COOKIE-FLAGS"}
+    assert "--no-server-header" in {m.check_id: m.reason for m in result.manual}["SEC-DISCLOSURE"]
+    assert [f.path for f in result.files] == ["main.py"]

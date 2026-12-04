@@ -162,15 +162,23 @@ def _call_name(node: ast.AST) -> str:
     return ""
 
 
+def _parse(text: str) -> ast.Module | None:
+    """The file's syntax tree, or None when Python cannot parse it (a syntax
+    error, a NUL byte): a checkout may hold any file, and an unparseable one
+    simply has nothing to patch."""
+    try:
+        return ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+
+
 def _python_apps(root: Path) -> list[tuple[Path, str, str, int, str]]:
     """(file, framework, app variable, line of the assignment's end, its indentation)
     for each app object: module-level ``app = FastAPI()`` or one built inside a
     factory such as Flask's ``create_app()`` or ``get_application()``."""
     found = []
     for path in _files(root, (".py",)):
-        try:
-            tree = ast.parse(_read(path))
-        except (SyntaxError, ValueError):
+        if (tree := _parse(_read(path))) is None:
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -266,7 +274,9 @@ def _patch_python_headers(text: str, framework: str, var: str, end_line: int,
         del_lines = [f'    response.headers.pop("{h}", None)' for h in removing]
     else:
         set_lines = [f'    response.headers["{h}"] = "{_q(v)}"' for h, v in wanted.items()]
-        del_lines = [f'    if "{h}" in response.headers:\n        del response.headers["{h}"]' for h in removing]
+        # One source line per item: the factory case below indents item by item
+        del_lines = [line for h in removing for line in (f'    if "{h}" in response.headers:',
+                                                         f'        del response.headers["{h}"]')]
     body = set_lines + del_lines
     if not body:
         return text, [], []
@@ -299,7 +309,8 @@ def _patch_python_headers(text: str, framework: str, var: str, end_line: int,
 
 def _patch_python_cors(text: str, origin: str) -> str | None:
     """Narrow CORSMiddleware's allow_origins to *origin*; None when not found."""
-    tree = ast.parse(text)
+    if (tree := _parse(text)) is None:
+        return None
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _call_name(node) == "add_middleware" and node.args \
                 and _call_name(node.args[0]) == "CORSMiddleware":
@@ -326,7 +337,8 @@ def _patch_python_cookies(text: str, names: set[str], secure: bool) -> tuple[str
     """Add missing httponly / secure / samesite to set_cookie calls; returns (text, calls changed)."""
     count = 0
     while True:
-        tree = ast.parse(text)
+        if (tree := _parse(text)) is None:
+            return text, count
         target = None
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_cookie":
@@ -352,7 +364,8 @@ def _patch_python_cookies(text: str, names: set[str], secure: bool) -> tuple[str
 
 
 def _patch_uvicorn(text: str) -> str | None:
-    tree = ast.parse(text)
+    if (tree := _parse(text)) is None:
+        return None
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run" \
                 and _call_name(node.func.value) == "uvicorn" and not any(k.arg == "server_header" for k in node.keywords):
@@ -626,20 +639,13 @@ def build_patch(root: Path, findings: list[dict], site_url: str | None = None) -
     # CORS and cookies in Python code
     if fix.cors and origin and "cors" not in handled:
         for p in [a[0] for a in py_apps] + _files(root, (".py",)):
-            try:
-                patched = _patch_python_cors(current(p), origin)
-            except SyntaxError:
-                continue
-            if patched:
+            if patched := _patch_python_cors(current(p), origin):
                 save(p, patched)
                 mark("cors", p, f"CORSMiddleware allow_origins = [\"{origin}\"]")
                 break
     if fix.cookies and "cookie" not in handled and (py_apps or not (express or django)):
         for p in _files(root, (".py",)):
-            try:
-                new, n = _patch_python_cookies(current(p), fix.cookies, secure)
-            except SyntaxError:
-                continue
+            new, n = _patch_python_cookies(current(p), fix.cookies, secure)
             if n:
                 save(p, new)
                 mark("cookie", p, f"httponly/secure/samesite on {n} set_cookie(...) call(s)")
