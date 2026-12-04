@@ -20,6 +20,7 @@ services:
       DATABASE_BACKEND: ${DATABASE_BACKEND:-local}
       AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
       DASHBOARD_URL: ${DASHBOARD_URL:-http://localhost:8080}
+      TRUSTED_PROXY_HOPS: "1"   # the dashboard's nginx appends the client to X-Forwarded-For
     expose: ["8000"]
     volumes:
       - backend-data:/app/backend/data

@@ -359,6 +359,17 @@ class Settings(BaseSettings):
     # "memory": counted per process (one instance); "database": shared by every
     # instance (one read and one write per run start)
     RATE_LIMIT_BACKEND: str = Field(default_factory=lambda: os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower())
+    # Every /api request, per client address (signed in or not): a sustained
+    # rate and the burst a page load needs; 0 disables.  Unauthenticated
+    # endpoints that read the database for anyone (shared reports, webhooks,
+    # sign-in) get the tighter per-minute budget.
+    RATE_LIMIT_API_PER_SECOND: float = Field(default_factory=lambda: float(os.getenv("RATE_LIMIT_API_PER_SECOND", "20")))
+    RATE_LIMIT_API_BURST: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_API_BURST", "60")))
+    RATE_LIMIT_PUBLIC_PER_MINUTE: int = Field(default_factory=lambda: int(os.getenv("RATE_LIMIT_PUBLIC_PER_MINUTE", "120")))
+    # Proxies in front of the API that append to X-Forwarded-For (production:
+    # Caddy and the dashboard's nginx = 2).  The client is that many entries
+    # from the right; entries further left are whatever the client sent.
+    TRUSTED_PROXY_HOPS: int = Field(default_factory=lambda: int(os.getenv("TRUSTED_PROXY_HOPS", "0")))
 
     model_config = {
         "env_file": ".env",

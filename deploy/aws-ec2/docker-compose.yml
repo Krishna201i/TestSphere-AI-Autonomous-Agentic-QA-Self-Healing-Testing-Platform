@@ -44,6 +44,9 @@ x-backend: &backend
     # The frontend container proxies /api on the same origin, so no CORS origins
     DASHBOARD_URL: https://${DOMAIN}
     LOG_FORMAT: json
+    # Caddy and the dashboard's nginx both append to X-Forwarded-For: the
+    # client is 2 entries from the right (per-address rate limits key on it)
+    TRUSTED_PROXY_HOPS: "2"
     # Security scanning scope: ONLY hosts we own or are authorized to test
     # (loopback is always allowed). List individual hosts, never a shared
     # platform apex (e.g. vercel.app, onrender.com, hf.space) — that would

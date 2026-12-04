@@ -49,6 +49,7 @@ from app.observability import (
     git_commit,
     init_error_reporting,
 )
+from app.ratelimit import ClientRateLimit
 from engine.browser import set_request_guard
 
 configure_logging(settings.LOG_LEVEL, default_log_format())
@@ -74,7 +75,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         init_db()
         logger.info("Database connection verified successfully.")
     except Exception as exc:  # noqa: BLE001 - startup check: log and keep serving
-        logger.warning(f"Database connection initialization check encountered: {exc}")
+        logger.warning("Database connection initialization check encountered: %s", exc)
     try:
         from app.pipeline.runner import recover_interrupted
 
@@ -94,12 +95,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Sign-in %s.", "required (Firebase Auth)" if settings.AUTH_REQUIRED else "OFF: single local user")
-    yield
-    if scheduler_task:
-        scheduler_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await scheduler_task
-    logger.info("TestSphere-AI backend shutting down.")
+    try:
+        yield
+    finally:  # an unclean exit too: never leave the scheduler task pending
+        if scheduler_task:
+            scheduler_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await scheduler_task
+        logger.info("TestSphere-AI backend shutting down.")
 
 
 app = FastAPI(
@@ -121,7 +124,16 @@ async def database_unavailable(_request: Request, exc: StoreUnavailableError) ->
     return JSONResponse(status_code=503, content={"detail": f"Database unavailable: {exc}"})
 
 
-# CORS: only for a dashboard hosted on another origin (CORS_ORIGINS)
+# Middleware added last runs first.  From the inside out:
+# A flood from one address gets 429s, not the API
+app.add_middleware(ClientRateLimit)
+
+# Security headers on every response (429s included); oversized bodies refused before reading
+app.add_middleware(HardeningMiddleware)
+
+# CORS: only for a dashboard hosted on another origin (CORS_ORIGINS).  Outside
+# the two above, so their early answers (413, 429) carry its headers too: a
+# dashboard on another origin then sees the 413 or 429, not a CORS error
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -129,9 +141,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Security headers on every response; oversized bodies refused before reading
-app.add_middleware(HardeningMiddleware)
 
 # Outermost: request ids and the access log cover CORS answers too
 app.add_middleware(RequestContextMiddleware)
