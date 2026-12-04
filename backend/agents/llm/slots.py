@@ -65,8 +65,9 @@ async def slot(provider: str) -> AsyncIterator[None]:
     sem = _semaphore(provider)
     left = deadline.remaining()
     try:
-        # wait_for cancels a timed-out acquire without leaking a permit
-        await asyncio.wait_for(sem.acquire(), None if left is None else max(left, 0))
+        # Not wait_for: on 3.11 it can swallow a cancellation arriving as the slot opens
+        async with asyncio.timeout(None if left is None else max(left, 0)):
+            await sem.acquire()
     except TimeoutError as exc:
         raise LLMDeadlineError("The caller's deadline ran out waiting for a free slot.",
                                provider=provider) from exc

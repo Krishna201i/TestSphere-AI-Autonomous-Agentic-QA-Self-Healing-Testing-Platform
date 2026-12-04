@@ -78,6 +78,48 @@ async def test_waiting_for_a_slot_respects_the_deadline(monkeypatch):
     assert records == []  # never reached the provider
 
 
+async def test_a_call_cancelled_as_its_slot_opens_stays_cancelled(monkeypatch):
+    monkeypatch.setenv("LLM_CONCURRENCY", "groq=1")
+    sent, records = [], []
+    monkeypatch.setattr(telemetry, "record", records.append)
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(200, json=_completion())
+
+    sem = slots._semaphore("groq")
+    await sem.acquire()
+    with deadline.within(5):
+        waiter = asyncio.create_task(_provider("groq", handler).generate(REQUEST))
+        await asyncio.sleep(0.05)
+        sem.release()  # the slot opens ...
+        waiter.cancel()  # ... and the caller is cancelled before it wakes
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+    assert sent == [] and records == []
+    assert slots.free("groq")
+
+
+async def test_a_call_cancelled_mid_request_frees_its_slot_and_records_nothing(monkeypatch):
+    monkeypatch.setenv("LLM_CONCURRENCY", "groq=1")
+    records = []
+    monkeypatch.setattr(telemetry, "record", records.append)
+    started = asyncio.Event()
+
+    async def handler(request):
+        started.set()
+        await asyncio.sleep(5)
+        return httpx.Response(200, json=_completion())
+
+    call = asyncio.create_task(_provider("groq", handler).generate(REQUEST))
+    await started.wait()
+    assert not slots.free("groq")
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert slots.free("groq") and records == []
+
+
 async def test_queueing_time_is_not_latency(monkeypatch):
     monkeypatch.setenv("LLM_CONCURRENCY", "groq=1")
     records = []
