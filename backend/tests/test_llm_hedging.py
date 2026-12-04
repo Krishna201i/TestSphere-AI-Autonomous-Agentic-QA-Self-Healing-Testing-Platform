@@ -9,8 +9,9 @@ import time
 import httpx
 import pytest
 
-from agents.llm import slots, telemetry
+from agents.llm import deadline, slots, telemetry
 from agents.llm.config import LLMConfig
+from agents.llm.exceptions import LLMDeadlineError
 from agents.llm.providers import chain as chain_mod
 from agents.llm.providers.api import APIProvider
 from agents.llm.providers.chain import benched_for
@@ -104,6 +105,62 @@ async def test_when_both_fail_the_chain_continues_after_them(fast_hedge):
     assert net.calls == [GEMMA, NEMOTRON, GROQ]  # slow Groq is not hedged with Gemini: one hedge per call
     assert GEMINI not in net.calls
     assert benched_for("nvidia-gemma") > 0 and benched_for("nvidia-nemotron") > 0
+
+
+async def test_when_the_current_provider_fails_the_hedge_answers(fast_hedge):
+    net = Slow({GEMMA: 0.4, NEMOTRON: 0.6}, {GEMMA: 500})
+    async with asyncio.timeout(3):
+        answer = await make(net).generate(REQ)
+    assert answer.provider == "nvidia-nemotron" and net.calls == [GEMMA, NEMOTRON]
+    assert benched_for("nvidia-gemma") > 0 and benched_for("nvidia-nemotron") == 0
+
+
+async def test_when_the_hedge_fails_the_current_provider_answers(fast_hedge):
+    net = Slow({GEMMA: 0.6, NEMOTRON: 0.1}, {NEMOTRON: 500})
+    async with asyncio.timeout(3):
+        answer = await make(net).generate(REQ)
+    assert answer.provider == "nvidia-gemma" and net.calls == [GEMMA, NEMOTRON]  # no third provider asked
+    assert benched_for("nvidia-nemotron") > 0 and benched_for("nvidia-gemma") == 0
+
+
+async def test_a_deadline_running_out_mid_hedge_stops_both_and_benches_neither(fast_hedge):
+    net = Slow({GEMMA: 5, NEMOTRON: 5})
+    async with asyncio.timeout(3):
+        with deadline.within(0.5), pytest.raises(LLMDeadlineError):
+            await make(net).generate(REQ)
+    assert net.calls == [GEMMA, NEMOTRON] and sorted(net.cancelled) == sorted([GEMMA, NEMOTRON])
+    assert benched_for("nvidia-gemma") == benched_for("nvidia-nemotron") == 0
+
+
+async def test_an_unexpected_error_mid_hedge_is_raised_and_the_other_request_cancelled(fast_hedge):
+    class Broken(Slow):
+        async def __call__(self, request):
+            if json.loads(request.content)["model"] == NEMOTRON:
+                raise RuntimeError("bug")
+            return await super().__call__(request)
+
+    net = Broken({GEMMA: 5})
+    async with asyncio.timeout(3):
+        with pytest.raises(RuntimeError):
+            await make(net).generate(REQ)
+    assert net.cancelled == [GEMMA] and benched_for("nvidia-gemma") == 0
+
+
+async def test_a_failure_landing_with_the_answer_is_still_benched(fast_hedge):
+    for _ in range(8):  # which of the two finished tasks is looked at first varies from run to run
+        chain_mod.reset_benches()
+        gate = asyncio.Event()
+
+        async def together(request, gate=gate):
+            model = json.loads(request.content)["model"]
+            if model == NEMOTRON:  # the hedge is in flight: let both requests finish in the same loop pass
+                asyncio.get_running_loop().call_soon(gate.set)
+            await gate.wait()
+            return httpx.Response(500 if model == GEMMA else 200, json=completion(f"from {model}"))
+
+        async with asyncio.timeout(3):
+            answer = await make(together).generate(REQ)
+        assert answer.provider == "nvidia-nemotron" and benched_for("nvidia-gemma") > 0
 
 
 async def test_no_hedge_when_the_next_provider_has_no_free_slot(fast_hedge, monkeypatch):

@@ -174,7 +174,7 @@ class ChainProvider(LLMClient):
                     pending.add(hedge)
                     names[hedge] = spare[0]
             while True:
-                for task in done:
+                for task in sorted(done, key=lambda t: t.exception() is None):  # a failure beside an answer is benched
                     exc = task.exception()
                     if exc is None:
                         return task.result(), self._in_order(names, failed), len(names)
