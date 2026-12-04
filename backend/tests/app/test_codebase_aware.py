@@ -129,6 +129,12 @@ def test_rules_find_the_critical_flows_from_routes_and_page():
     assert sign_in["evidence"] == ["/api/login"]
 
 
+def test_a_route_without_a_method_is_left_out_not_a_crash():
+    blueprint = {"routes": [{"method": None, "path": "/pricing"}, {"path": "/docs"}]}
+    flows = flow_suggest.rule_flows(blueprint, {"url": "https://shop.test/"})
+    assert [f["name"] for f in flows] == ["Page /docs"]  # no method means GET; a null one is not a page
+
+
 def test_the_model_prompt_fences_code_and_page():
     prompt = flow_suggest.build_prompt(BLUEPRINT, ANALYSIS)
     assert "<<<UNTRUSTED code>>>" in prompt and "<<<UNTRUSTED page>>>" in prompt and "GET /register" in prompt

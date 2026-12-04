@@ -46,33 +46,48 @@ def _values(profile_data: dict[str, str] | None) -> dict[str, str]:
             "password": data.get("password") and "the configured password" or "<password>"}
 
 
-def rule_flows(blueprint: dict[str, Any] | None, analysis: dict[str, Any], test_data: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """Flows found from route names and the page's forms, most important first."""
-    routes = [r for r in (blueprint or {}).get("routes") or [] if isinstance(r, dict)]
-    paths = [str(r.get("path") or "") for r in routes]
+def _page_words(analysis: dict[str, Any]) -> str:
+    """The start page's URL, title and button texts, lowercased: where a flow shows on the page."""
     inv = analysis.get("elements_inventory") or {}
-    inputs = inv.get("inputs") or []
+    return " ".join([str(analysis.get("url") or ""), str(analysis.get("page_title") or ""),
+                     *[str(b.get("text") or "") for b in inv.get("buttons") or []]]).lower()
+
+
+def _kind_flows(paths: list[str], analysis: dict[str, Any], values: dict[str, str]) -> list[dict[str, Any]]:
+    """Each kind of flow (sign in, checkout ...) a route name or the start page shows."""
+    inputs = (analysis.get("elements_inventory") or {}).get("inputs") or []
     has_password = any(i.get("type") == "password" for i in inputs)
-    page_words = " ".join([str(analysis.get("url") or ""), str(analysis.get("page_title") or ""),
-                           *[str(b.get("text") or "") for b in inv.get("buttons") or []]]).lower()
-    values = _values(test_data)
-    flows: list[dict[str, Any]] = []
+    page_words = _page_words(analysis)
+    flows = []
     for name, words, why, instruction, risk in _KINDS:
         rx = re.compile(words, re.IGNORECASE)
         hits = [p for p in paths if rx.search(p)]
-        on_page = bool(rx.search(page_words)) or (name == "Sign in" and has_password)
-        if not hits and not on_page:
+        if not hits and not (rx.search(page_words) or (name == "Sign in" and has_password)):
             continue
         where = f" (route {hits[0]})" if hits else " (on the start page)"
         flows.append({"name": name, "why": why + where, "risk": risk, "instruction": instruction.format(**values),
                       "evidence": hits[:3] or ["start page"]})
+    return flows
+
+
+def _servable(route: dict[str, Any]) -> bool:
+    """A page a visitor can open as it is: a GET with no path parameter, not the API, not the start page."""
+    path = str(route.get("path") or "")
+    return (str(route.get("method", "GET")).upper() == "GET" and path != "/"
+            and not any(mark in path for mark in ("{", ":", "/api")))
+
+
+def rule_flows(blueprint: dict[str, Any] | None, analysis: dict[str, Any], test_data: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Flows found from route names and the page's forms, most important first."""
+    routes = [r for r in (blueprint or {}).get("routes") or [] if isinstance(r, dict)]
+    flows = _kind_flows([str(r.get("path") or "") for r in routes], analysis, _values(test_data))
     # Pages the code defines, beyond the flows: each should at least load
     seen = {e for f in flows for e in f["evidence"]}
     for r in routes:
         path = str(r.get("path") or "")
         if len(flows) >= MAX_FLOWS:
             break
-        if r.get("method", "GET").upper() != "GET" or path in seen or "{" in path or ":" in path or "/api" in path or path == "/":
+        if not _servable(r) or path in seen:
             continue
         flows.append({"name": f"Page {path}", "why": "A page your code serves.", "risk": "low",
                       "instruction": f"Open {path} and check the page loads and shows its heading", "evidence": [path]})

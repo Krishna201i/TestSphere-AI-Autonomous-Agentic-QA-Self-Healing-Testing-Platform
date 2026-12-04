@@ -694,60 +694,87 @@ def render_html(report: dict[str, Any], *, generated_at: datetime | None = None,
             "Every value in this document came from the run itself; nothing was added by a model.</footer></div></body></html>")
 
 
-def _page_card(page: dict[str, Any], *, start: bool) -> str:
-    health = page.get("health") or {}
-    sec, a11y, perf = health.get("security") or {}, health.get("accessibility") or {}, health.get("performance") or {}
-    counts = page.get("counts") or {}
-    status = page.get("status_code")
-    out = [f"<div class='card'><h3 style='margin-top:0'>{'Start page · ' if start else ''}{_e(page.get('title') or page.get('url'))}</h3>"
-           f"<div class='small mono muted'>{_e(page.get('url'))}"
-           + (f" → {_e(page.get('final_url'))}" if page.get("final_url") and page.get("final_url") != page.get("url") else "") + "</div>"]
+def _card_head(page: dict[str, Any], start: bool) -> str:
+    """The page's title, its URL (and where it redirected), and its description."""
+    final = page.get("final_url")
+    head = (f"<div class='card'><h3 style='margin-top:0'>{'Start page · ' if start else ''}{_e(page.get('title') or page.get('url'))}</h3>"
+            f"<div class='small mono muted'>{_e(page.get('url'))}"
+            + (f" → {_e(final)}" if final and final != page.get("url") else "") + "</div>")
     if page.get("description"):
-        out.append(f"<p class='small'>{_e(page['description'])}</p>")
+        head += f"<p class='small'>{_e(page['description'])}</p>"
+    return head
+
+
+def _fact(label: str, value: Any, cls: str) -> str:
+    shown = f"<span class='badge {cls}'>{_e(value)}</span>" if cls else _e(value)
+    return f"<div class='score'><span class='xsmall muted'>{_e(label)}</span><b style='font-size:13px'>{shown}</b></div>"
+
+
+def _page_facts(page: dict[str, Any]) -> str:
+    status = page.get("status_code")
     facts = [("HTTP status", status, "ok" if status and status < 400 else "bad"),
              ("First response", f"{page.get('latency_ms')} ms" if page.get("latency_ms") is not None else "—", ""),
              ("HTML size", f"{page.get('html_kb')} KB" if page.get("html_kb") else "—", ""),
              ("Language", page.get("lang") or "not declared", "" if page.get("lang") else "warn"),
              ("Read in a browser", "yes" if page.get("rendered_in_browser") else "no (HTML only)", ""),
              ("Visibility checked", "yes" if page.get("visibility_checked") else "no", "")]
-    out.append("<div class='grid4' style='grid-template-columns:repeat(6,1fr)'>" + "".join(
-        f"<div class='score'><span class='xsmall muted'>{_e(k)}</span><b style='font-size:13px'>"
-        f"<span class='badge {c}'>{_e(v)}</span></b></div>" if c else
-        f"<div class='score'><span class='xsmall muted'>{_e(k)}</span><b style='font-size:13px'>{_e(v)}</b></div>"
-        for k, v, c in facts) + "</div>")
+    return ("<div class='grid4' style='grid-template-columns:repeat(6,1fr)'>"
+            + "".join(_fact(k, v, c) for k, v, c in facts) + "</div>")
+
+
+def _score(label: str, value: Any, note: str) -> str:
+    v = int(value or 0)
+    cls = "ok" if v >= 80 else "warn" if v >= 50 else "bad"
+    return (f"<div class='score'><span class='xsmall muted'>{_e(label)}</span><b><span class='badge {cls}' style='font-size:14px'>{v}/100</span></b>"
+            f"<span class='xsmall muted'>{_e(note)}</span></div>")
+
+
+def _health(page: dict[str, Any], health: dict[str, Any]) -> str:
+    """The health audit's scores, the security headers it saw and the accessibility gaps."""
+    sec, a11y, perf = health.get("security") or {}, health.get("accessibility") or {}, health.get("performance") or {}
+    scores = ("<h4>Health audit</h4><div class='grid4'>"
+              + _score("Overall", health.get("overall_score"), "weighted: security 35%, accessibility 35%, performance 30%")
+              + _score("Security", sec.get("score"), sec.get("summary") or "")
+              + _score("Accessibility", a11y.get("score"), a11y.get("status") or "")
+              + _score("Performance", perf.get("score"), perf.get("rating") or "") + "</div>")
+    checks = [("Served over HTTPS", sec.get("is_https")), ("Valid TLS certificate", sec.get("certificate_valid")),
+              ("Strict-Transport-Security", sec.get("hsts")), ("Content-Security-Policy", sec.get("csp")),
+              ("X-Frame-Options (clickjacking)", sec.get("x_frame_options")), ("X-Content-Type-Options", sec.get("x_content_type_options"))]
+    return (scores + "<div class='grid2'><div><h4>Security headers</h4><ul class='checklist small'>"
+            + "".join(f"<li class='{'yes' if ok else 'no'}'>{_e(k)}</li>" for k, ok in checks if ok is not None) + "</ul></div>"
+            "<div><h4>Accessibility</h4><ul class='checklist small' style='columns:1'>"
+            f"<li class='{'no' if a11y.get('missing_image_alts') else 'yes'}'>Images without alt text: {_e(a11y.get('missing_image_alts', 0))}</li>"
+            f"<li class='{'no' if a11y.get('unlabeled_inputs') else 'yes'}'>Fields without a label or placeholder: {_e(a11y.get('unlabeled_inputs', 0))}</li>"
+            f"<li class='{'no' if a11y.get('unlabeled_buttons') else 'yes'}'>Buttons without text: {_e(a11y.get('unlabeled_buttons', 0))}</li>"
+            f"<li class='{'yes' if page.get('lang') else 'no'}'>Page language declared</li></ul></div></div>")
+
+
+_COUNT_LABELS = {"inputs": "Fields", "buttons": "Buttons", "forms": "Forms", "links": "Links", "headings": "Headings",
+                 "images": "Images", "hidden_controls": "Controls hidden on load"}
+
+
+def _on_the_page(counts: dict[str, Any]) -> str:
+    return ("<h4>What is on the page</h4><div class='grid4' style='grid-template-columns:repeat(7,1fr)'>" + "".join(
+        f"<div class='score'><b>{_e(counts[k])}</b><span class='xsmall muted'>{_e(label)}</span></div>"
+        for k, label in _COUNT_LABELS.items() if k in counts) + "</div>")
+
+
+def _response_headers(headers: dict[str, Any]) -> str:
+    return ("<h4>Response headers</h4><table><colgroup><col style='width:30%'><col></colgroup>"
+            + "".join(f"<tr><td class='mono small'>{_e(k)}</td><td class='mono small'>{_e(v)}</td></tr>" for k, v in sorted(headers.items()))
+            + "</table>")
+
+
+def _page_card(page: dict[str, Any], *, start: bool) -> str:
+    health, counts, headers = page.get("health") or {}, page.get("counts") or {}, page.get("headers") or {}
+    out = [_card_head(page, start), _page_facts(page)]
     if health:
-        def score(label: str, value: Any, note: str) -> str:
-            v = int(value or 0)
-            cls = "ok" if v >= 80 else "warn" if v >= 50 else "bad"
-            return (f"<div class='score'><span class='xsmall muted'>{_e(label)}</span><b><span class='badge {cls}' style='font-size:14px'>{v}/100</span></b>"
-                    f"<span class='xsmall muted'>{_e(note)}</span></div>")
-        out.append("<h4>Health audit</h4><div class='grid4'>"
-                   + score("Overall", health.get("overall_score"), "weighted: security 35%, accessibility 35%, performance 30%")
-                   + score("Security", sec.get("score"), sec.get("summary") or "")
-                   + score("Accessibility", a11y.get("score"), a11y.get("status") or "")
-                   + score("Performance", perf.get("score"), perf.get("rating") or "") + "</div>")
-        checks = [("Served over HTTPS", sec.get("is_https")), ("Valid TLS certificate", sec.get("certificate_valid")),
-                  ("Strict-Transport-Security", sec.get("hsts")), ("Content-Security-Policy", sec.get("csp")),
-                  ("X-Frame-Options (clickjacking)", sec.get("x_frame_options")), ("X-Content-Type-Options", sec.get("x_content_type_options"))]
-        out.append("<div class='grid2'><div><h4>Security headers</h4><ul class='checklist small'>"
-                   + "".join(f"<li class='{'yes' if ok else 'no'}'>{_e(k)}</li>" for k, ok in checks if ok is not None) + "</ul></div>"
-                   "<div><h4>Accessibility</h4><ul class='checklist small' style='columns:1'>"
-                   f"<li class='{'no' if a11y.get('missing_image_alts') else 'yes'}'>Images without alt text: {_e(a11y.get('missing_image_alts', 0))}</li>"
-                   f"<li class='{'no' if a11y.get('unlabeled_inputs') else 'yes'}'>Fields without a label or placeholder: {_e(a11y.get('unlabeled_inputs', 0))}</li>"
-                   f"<li class='{'no' if a11y.get('unlabeled_buttons') else 'yes'}'>Buttons without text: {_e(a11y.get('unlabeled_buttons', 0))}</li>"
-                   f"<li class='{'yes' if page.get('lang') else 'no'}'>Page language declared</li></ul></div></div>")
+        out.append(_health(page, health))
     if counts:
-        labels = {"inputs": "Fields", "buttons": "Buttons", "forms": "Forms", "links": "Links", "headings": "Headings",
-                  "images": "Images", "hidden_controls": "Controls hidden on load"}
-        out.append("<h4>What is on the page</h4><div class='grid4' style='grid-template-columns:repeat(7,1fr)'>" + "".join(
-            f"<div class='score'><b>{_e(counts[k])}</b><span class='xsmall muted'>{_e(labels.get(k, k))}</span></div>"
-            for k in labels if k in counts) + "</div>")
+        out.append(_on_the_page(counts))
     if page.get("headings"):
         out.append("<h4>Headings</h4><ul class='checks'>" + "".join(f"<li>{_e(h)}</li>" for h in page["headings"]) + "</ul>")
-    headers = page.get("headers") or {}
     if headers:
-        out.append("<h4>Response headers</h4><table><colgroup><col style='width:30%'><col></colgroup>"
-                   + "".join(f"<tr><td class='mono small'>{_e(k)}</td><td class='mono small'>{_e(v)}</td></tr>" for k, v in sorted(headers.items()))
-                   + "</table>")
+        out.append(_response_headers(headers))
     out.append("</div>")
     return "".join(out)

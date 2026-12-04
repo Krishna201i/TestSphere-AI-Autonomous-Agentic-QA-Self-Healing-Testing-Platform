@@ -190,46 +190,70 @@ def _quote_attr(value: str) -> str:
     return json.dumps(value)
 
 
+_ATTRIBUTE_LOCATORS = {"getByPlaceholder": "placeholder", "getByTitle": "title", "getByAltText": "alt"}
+
+
+def _found_by(name: str, args: list[str]) -> str | None:
+    """A selector part for a call that finds the element by what it shows (``locator('#id')``,
+    ``getByText('Save')``, ``getByTestId('cart')``); None for any other call."""
+    first = _unquote(args[0]) if args else None
+    if first is None:
+        return None
+    flag = "s" if len(args) > 1 and _option(args[1], "exact") is True else "i"
+    if name == "locator":
+        return first
+    if name == "getByText":
+        return f"internal:text={_quote_attr(first)}{flag}"
+    if name == "getByLabel":
+        return f"internal:label={_quote_attr(first)}{flag}"
+    if name in _ATTRIBUTE_LOCATORS:
+        return f"internal:attr=[{_ATTRIBUTE_LOCATORS[name]}={_quote_attr(first)}{flag}]"
+    if name == "getByTestId":
+        return f"internal:testid=[data-testid={_quote_attr(first)}s]"
+    return None
+
+
+def _by_position(name: str, args: list[str]) -> str | None:
+    """``.first()``, ``.last()``, ``.nth(2)``: which of the elements found so far."""
+    if name == "first":
+        return "nth=0"
+    if name == "last":
+        return "nth=-1"
+    if name == "nth" and args and args[0].strip().lstrip("-").isdigit():
+        return f"nth={int(args[0])}"
+    return None
+
+
+def _by_role(role: str, args: list[str]) -> str | None:
+    """``getByRole('button', { name: 'Save' })``; None when the name is not a literal
+    (a variable or a regex), which no selector can stand for."""
+    label = _option(args[1], "name") if len(args) > 1 else None
+    if len(args) > 1 and label is None and "name" in args[1]:
+        return None
+    flag = "s" if len(args) > 1 and _option(args[1], "exact") is True else "i"
+    return f"internal:role={role}" + (f"[name={_quote_attr(label)}{flag}]" if label else "")
+
+
 def _locator(calls: list[tuple[str, str]], variables: dict[str, str]) -> tuple[str | None, list[tuple[str, str]]]:
     """Build a selector from locator calls at the start of *calls*; returns (selector, the rest)."""
     parts: list[str] = []
-    i = 0
-    while i < len(calls):
-        name, arg = calls[i]
+    for name, arg in calls:
         args = _args(arg) if arg is not None else []
-        first = _unquote(args[0]) if args else None
-        exact = _option(args[1], "exact") is True if len(args) > 1 else False
-        flag = "s" if exact else "i"
-        if name == "locator" and first is not None:
-            parts.append(first)
-        elif name == "getByRole" and first is not None:
-            label = _option(args[1], "name") if len(args) > 1 else None
-            if len(args) > 1 and label is None and "name" in args[1]:
-                return None, calls  # a name from a variable or a regex
-            parts.append(f"internal:role={first}" + (f"[name={_quote_attr(label)}{flag}]" if label else ""))
-        elif name == "getByText" and first is not None:
-            parts.append(f"internal:text={_quote_attr(first)}{flag}")
-        elif name == "getByLabel" and first is not None:
-            parts.append(f"internal:label={_quote_attr(first)}{flag}")
-        elif name == "getByPlaceholder" and first is not None:
-            parts.append(f"internal:attr=[placeholder={_quote_attr(first)}{flag}]")
-        elif name in ("getByTitle", "getByAltText") and first is not None:
-            attr = "title" if name == "getByTitle" else "alt"
-            parts.append(f"internal:attr=[{attr}={_quote_attr(first)}{flag}]")
-        elif name == "getByTestId" and first is not None:
-            parts.append(f"internal:testid=[data-testid={_quote_attr(first)}s]")
-        elif name == "first" and parts:
-            parts.append("nth=0")
-        elif name == "last" and parts:
-            parts.append("nth=-1")
-        elif name == "nth" and parts and args and args[0].strip().lstrip("-").isdigit():
-            parts.append(f"nth={int(args[0])}")
+        role = _unquote(args[0]) if name == "getByRole" and args else None
+        if role is not None:
+            part = _by_role(role, args)
+            if part is None:
+                return None, calls
         else:
+            part = _found_by(name, args)
+            if part is None and parts:
+                part = _by_position(name, args)
+        if part is None:
             break
-        i += 1
+        parts.append(part)
     if not parts:
         return None, calls
-    return " >> ".join(parts), calls[i:]
+    return " >> ".join(parts), calls[len(parts):]
 
 
 _ACTIONS = {"click": "CLICK", "dblclick": "CLICK", "tap": "CLICK", "fill": "FILL", "type": "FILL",
