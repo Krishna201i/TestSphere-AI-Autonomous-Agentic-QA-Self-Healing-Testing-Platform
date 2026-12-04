@@ -100,7 +100,7 @@ async def test_a_call_cancelled_as_its_slot_opens_stays_cancelled(monkeypatch):
     assert slots.free("groq")
 
 
-async def test_a_call_cancelled_mid_request_frees_its_slot_and_records_nothing(monkeypatch):
+async def test_a_call_cancelled_mid_request_frees_its_slot_and_is_recorded_as_cancelled(monkeypatch):
     monkeypatch.setenv("LLM_CONCURRENCY", "groq=1")
     records = []
     monkeypatch.setattr(telemetry, "record", records.append)
@@ -117,7 +117,7 @@ async def test_a_call_cancelled_mid_request_frees_its_slot_and_records_nothing(m
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call
-    assert slots.free("groq") and records == []
+    assert slots.free("groq") and [r.outcome for r in records] == ["cancelled"]
 
 
 async def test_queueing_time_is_not_latency(monkeypatch):

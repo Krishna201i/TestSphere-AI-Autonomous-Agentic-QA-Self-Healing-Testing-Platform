@@ -80,7 +80,8 @@ async def test_the_hedge_loser_is_cancelled_not_benched(fast_hedge):
         await make(net).generate(REQ)
     assert net.cancelled == [GEMMA]  # cancelled before the call returned
     assert benched_for("nvidia-gemma") == 0
-    assert "nvidia-gemma" not in telemetry.stats()  # no failure (or anything) recorded for it
+    gemma = telemetry.stats()["nvidia-gemma"]
+    assert gemma["calls"] == 1 and gemma["ok_rate"] is None  # recorded as cancelled, never as a failure
 
 
 async def test_only_one_hedge_per_call(fast_hedge):

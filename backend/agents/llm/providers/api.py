@@ -261,15 +261,19 @@ class APIProvider(LLMClient):
             See the module docstring for the mapping.
         """
         # One slot covers the whole call (re-posts included); queueing for it is not the provider's
-        # latency, and a wait that times out never reached the provider, so it is not recorded.
+        # latency, and a call that never got its slot never reached the provider, so it is not recorded.
         size = self.max_tokens_for(request)
         async with slots.slot(self._label):
+            left = deadline.check(self._label)  # the queue may have used the time up: then nothing is sent
             start = time.monotonic()
-            outcome, result = "", None  # empty = not recorded (a cancelled hedge is not a failure)
+            outcome, result = "", None
             try:
-                result = await self._generate(request)
+                result = await self._generate(request, left)
                 outcome = "ok"
                 return result
+            except asyncio.CancelledError:
+                outcome = "cancelled"  # sent, then abandoned: a hedge loser, a caller's timeout
+                raise
             except Exception as exc:  # LLMError or anything unexpected: never counted as a success
                 outcome = type(exc).__name__
                 raise
@@ -281,14 +285,13 @@ class APIProvider(LLMClient):
                         usage.prompt_tokens, usage.reasoning_tokens, usage.completion_tokens,
                         result.finish_reason if result else "error", outcome, size))
 
-    async def _generate(self, request: LLMRequest) -> LLMResponse:
+    async def _generate(self, request: LLMRequest, left: float | None) -> LLMResponse:
         start_time = time.monotonic()
         headers = {"Content-Type": "application/json"}
         if self._config.api_key:  # local servers usually need none
             headers["Authorization"] = f"Bearer {self._config.api_key}"
 
         payload = self._build_payload(request)
-        left = deadline.check(self._label)
         timeout = self._config.timeout if left is None else min(self._config.timeout, left)
 
         async def exchange() -> httpx.Response:

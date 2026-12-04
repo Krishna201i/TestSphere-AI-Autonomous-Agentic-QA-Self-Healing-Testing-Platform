@@ -22,7 +22,7 @@ from dataclasses import dataclass
 logger = logging.getLogger("testsphere.llm")
 
 WINDOW = 100
-MIN_SAMPLES = 10  # successful calls needed before a percentile means anything
+MIN_SAMPLES = 10  # latency samples needed before a percentile means anything
 BUCKETS = (1536, 6144)  # largest max_tokens of the small and medium sizes; larger is the third
 
 
@@ -40,7 +40,7 @@ class CallRecord:
     reasoning_tokens: int
     answer_tokens: int
     finish_reason: str
-    outcome: str  # "ok" or the exception class name
+    outcome: str  # "ok", "cancelled" or the exception class name
     max_tokens: int = 0  # the room the request gave: answer plus thinking allowance
 
 
@@ -63,18 +63,26 @@ def _percentile(sorted_ms: list[int], pct: int) -> int:
     return sorted_ms[max(1, math.ceil(pct / 100 * len(sorted_ms))) - 1]
 
 
-def _ok_latencies(provider: str, size: int | None = None) -> tuple[int, list[int]]:
-    """(calls, ascending latencies of the successful ones) of *provider*, of one size or all."""
+# The caller stopped waiting (a hedge loser, a caller's timeout or deadline): no verdict on the
+# provider, but the time waited is a lower bound on its latency, so it counts as a latency sample.
+ABANDONED = ("cancelled", "LLMDeadlineError")
+
+
+def _calls(provider: str, size: int | None = None) -> list[CallRecord]:
+    """*provider*'s recent calls, of one size bucket or all."""
     with _lock:
-        calls = [c for (name, b), window in _windows.items() if name == provider and size in (None, b)
-                 for c in window]
-    return len(calls), sorted(c.latency_ms for c in calls if c.outcome == "ok")
+        return [c for (name, b), window in _windows.items() if name == provider and size in (None, b)
+                for c in window]
+
+
+def _latencies(calls: list[CallRecord]) -> list[int]:
+    return sorted(c.latency_ms for c in calls if c.outcome == "ok" or c.outcome in ABANDONED)
 
 
 def p90_ms(provider: str, size: int) -> float | None:
     """*provider*'s p90 latency for requests of size bucket *size*, once it has enough of them."""
-    _, ok = _ok_latencies(provider, size)
-    return float(_percentile(ok, 90)) if len(ok) >= MIN_SAMPLES else None
+    samples = _latencies(_calls(provider, size))
+    return float(_percentile(samples, 90)) if len(samples) >= MIN_SAMPLES else None
 
 
 def stats() -> dict[str, dict]:
@@ -83,13 +91,16 @@ def stats() -> dict[str, dict]:
         providers = sorted({name for name, _ in _windows})
     result: dict[str, dict] = {}
     for provider in providers:
-        total, ok = _ok_latencies(provider)
-        enough = len(ok) >= MIN_SAMPLES
+        calls = _calls(provider)
+        samples = _latencies(calls)
+        ok = sum(c.outcome == "ok" for c in calls)
+        judged = sum(c.outcome not in ABANDONED for c in calls)  # answered or failed
+        enough = len(samples) >= MIN_SAMPLES
         result[provider] = {
-            "calls": total,
-            "ok_rate": len(ok) / total if total else 0.0,
-            "p50_ms": _percentile(ok, 50) if enough else None,
-            "p90_ms": _percentile(ok, 90) if enough else None,
+            "calls": len(calls),
+            "ok_rate": ok / judged if judged else None,
+            "p50_ms": _percentile(samples, 50) if enough else None,
+            "p90_ms": _percentile(samples, 90) if enough else None,
         }
     return result
 

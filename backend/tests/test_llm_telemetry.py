@@ -9,9 +9,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agents.llm import telemetry
+from agents.llm import deadline, telemetry
 from agents.llm.config import LLMConfig
-from agents.llm.exceptions import LLMRateLimitError
+from agents.llm.exceptions import LLMDeadlineError, LLMRateLimitError
 from agents.llm.providers.api import APIProvider
 from agents.llm.schemas import LLMRequest
 from agents.llm.telemetry import CallRecord
@@ -65,19 +65,58 @@ def test_a_response_without_usage_is_recorded_as_zeros(caplog):
     assert "prompt=0 reasoning=0 answer=0" in caplog.text
 
 
-def test_a_cancelled_call_is_not_recorded():
+def test_a_call_cancelled_in_flight_is_recorded_as_cancelled_not_as_a_failure(caplog):
     async def hang(request):
         await asyncio.sleep(10)
 
     async def run():
         task = asyncio.create_task(_provider(hang).generate(LLMRequest(prompt="hello")))
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
+    with caplog.at_level(logging.INFO, logger="testsphere.llm"):
+        asyncio.run(asyncio.wait_for(run(), 3))
+    assert "outcome=cancelled" in caplog.text
+    s = telemetry.stats()["groq"]
+    assert s["calls"] == 1 and s["ok_rate"] is None  # sent, then abandoned: no verdict on the provider
+
+
+def test_a_call_whose_deadline_runs_out_in_flight_is_not_a_provider_failure():
+    async def slow(request):
+        await asyncio.sleep(10)
+
+    async def run():
+        with deadline.within(0.3), pytest.raises(LLMDeadlineError):
+            await _provider(slow).generate(LLMRequest(prompt="hello"))
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+    s = telemetry.stats()["groq"]
+    assert s["calls"] == 1 and s["ok_rate"] is None
+
+
+def test_a_call_with_no_time_left_when_it_gets_its_slot_is_not_sent_or_recorded():
+    sent = []
+
+    async def run():
+        with deadline.within(0.02), pytest.raises(LLMDeadlineError):
+            await _provider(lambda r: sent.append(r) or httpx.Response(200, json=_body())).generate(
+                LLMRequest(prompt="hello"))
+
     asyncio.run(run())
-    assert telemetry.stats() == {}
+    assert sent == [] and telemetry.stats() == {}
+
+
+def test_abandoned_calls_are_left_out_of_the_success_rate_but_bound_the_latency_from_below():
+    for _ in range(9):
+        telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
+    telemetry.record(CallRecord("groq", "m", 50, 0, 0, 0, "error", "LLMProviderError"))
+    telemetry.record(CallRecord("groq", "m", 4000, 0, 0, 0, "error", "LLMDeadlineError"))
+    telemetry.record(CallRecord("groq", "m", 5000, 0, 0, 0, "error", "cancelled"))
+    s = telemetry.stats()["groq"]
+    assert s["calls"] == 12 and s["ok_rate"] == 0.9  # 9 of the 10 calls that got an answer or a failure
+    assert telemetry.p90_ms("groq", 0) == s["p90_ms"] == 4000  # the provider took at least that long
 
 
 def test_an_unexpected_error_is_not_recorded_as_ok(caplog):
