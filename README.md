@@ -14,6 +14,7 @@
 
 <br/>
 
+**[🌐 Live app](https://testsphere.tech)** ·
 **[Overview](#-what-is-testsphere-ai)** ·
 **[Screenshots](#-take-a-tour)** ·
 **[The loop](#-the-testing-loop)** ·
@@ -63,7 +64,9 @@ SSRF guard on every request. Page text reaches the AI only as **fenced, untruste
 </tr>
 </table>
 
-Write your own tests in plain English in **Test Studio** (or import your Playwright tests), review every heal on the **Self-Healing** page, and let the AI agents run on a fallback chain of models, largest context window first (Gemini, NVIDIA Nemotron, NVIDIA Gemma, Groq). Full platform breakdown: [platform overview](docs/platform-overview.md).
+Write your own tests in plain English in **Test Studio** (or import your Playwright tests) and run any of them on its own as a full run, review every heal on the **Self-Healing** page, and let the AI agents run on a fallback chain of models, largest context window first (Gemini, NVIDIA Nemotron, NVIDIA Kimi, Groq). Full platform breakdown: [platform overview](docs/platform-overview.md).
+
+**Live at [testsphere.tech](https://testsphere.tech)**: sign in and point it at a site you own.
 
 <br/>
 
@@ -112,6 +115,8 @@ Write your own tests in plain English in **Test Studio** (or import your Playwri
 
 ## 🖼️ Take a tour
 
+Nine screens. The top bar has **Dashboard · Projects · Runs · Self-Healing · Security · Test Studio**; the account menu has **Settings · Audit log · Privacy**. Schedules live on Projects, trends on Runs, and integrations and the AI models on Settings.
+
 <table>
 <tr>
 <td width="50%" valign="top">
@@ -128,7 +133,7 @@ Point at a URL, optionally a repo and a plain-English goal. Pick what to generat
 </a>
 
 #### 🎯 Test Studio
-Describe a test in plain English. Every step is verified against your live page before anything runs.
+Describe a test in plain English. Every step is checked against your live page before anything runs. Run a saved test on its own, edit it, export it or delete it.
 </td>
 </tr>
 <tr>
@@ -169,26 +174,26 @@ Approve a heal to keep it, reject one that reached the wrong element. A rejected
 </tr>
 <tr>
 <td width="50%" valign="top">
-<a href="docs/assets/screenshots/overview-light.png">
-<img src="docs/assets/screenshots/overview-light.png" alt="Overview — trends and stats"/>
+<a href="docs/assets/screenshots/test-runs-light.png">
+<img src="docs/assets/screenshots/test-runs-light.png" alt="Runs — every run and its trends"/>
 </a>
 
-#### 📈 Overview
-Pass rate, flaky tests, regressions and trends across every run of every project.
+#### 📈 Runs
+Every run of every project, what started it, and the trends: pass rate, flaky tests and regressions.
 </td>
 <td width="50%" valign="top">
-<a href="docs/assets/screenshots/ai-agents-light.png">
-<img src="docs/assets/screenshots/ai-agents-light.png" alt="AI agents page"/>
+<a href="docs/assets/screenshots/settings-light.png">
+<img src="docs/assets/screenshots/settings-light.png" alt="Settings"/>
 </a>
 
-#### 🤖 AI agents
-Which agent is active, which model answered, and how the LLM fallback chain is performing.
+#### ⚙️ Settings
+Your account and theme, integrations (GitHub, GitLab, Bitbucket, Slack, MCP), API tokens, and the AI models: each provider in the chain and whether it is resting after a limit.
 </td>
 </tr>
 </table>
 
 <details>
-<summary><b>🌗 Dark mode · 📱 Phone layout · More pages</b></summary>
+<summary><b>🌗 Dark mode · 📱 Phone layout · Audit log</b></summary>
 <br/>
 
 **Dark mode (every page, WCAG 2.1 AA):**
@@ -199,8 +204,8 @@ Which agent is active, which model answered, and how the LLM fallback chain is p
 <td width="50%"><img src="docs/assets/screenshots/security-dark.png" alt="Security dark"/><br/><sub>Security — Attacker Agent</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/assets/screenshots/test-runs-dark.png" alt="Test runs dark"/><br/><sub>Test Runs</sub></td>
-<td width="50%"><img src="docs/assets/screenshots/overview-dark.png" alt="Overview dark"/><br/><sub>Overview — Insights</sub></td>
+<td width="50%"><img src="docs/assets/screenshots/test-runs-dark.png" alt="Runs dark"/><br/><sub>Runs</sub></td>
+<td width="50%"><img src="docs/assets/screenshots/self-healing-dark.png" alt="Self-Healing dark"/><br/><sub>Self-Healing</sub></td>
 </tr>
 </table>
 
@@ -212,20 +217,12 @@ Which agent is active, which model answered, and how the LLM fallback chain is p
 
 <br/>
 
-**More pages:**
+**Account menu:**
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/screenshots/pipeline-light.png" alt="Pipeline visualizer"/><br/><sub><b>Pipeline</b> — the loop, live, with timers</sub></td>
-<td width="50%"><img src="docs/assets/screenshots/reports-light.png" alt="Reports"/><br/><sub><b>Reports</b> — PDF and JUnit export</sub></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/assets/screenshots/integrations-light.png" alt="Integrations"/><br/><sub><b>Integrations</b> — GitHub · GitLab · Bitbucket · Slack · MCP</sub></td>
-<td width="50%"><img src="docs/assets/screenshots/schedules-light.png" alt="Schedules"/><br/><sub><b>Schedules</b> — every 15 min to weekly</sub></td>
-</tr>
-<tr>
 <td width="50%"><img src="docs/assets/screenshots/audit-log-light.png" alt="Audit log"/><br/><sub><b>Audit log</b> — every action, recorded</sub></td>
-<td width="50%"><img src="docs/assets/screenshots/settings-light.png" alt="Settings"/><br/><sub><b>Settings</b> — theme, profile, privacy, delete account</sub></td>
+<td width="50%"><img src="docs/assets/screenshots/test-studio-dark.png" alt="Test Studio dark"/><br/><sub><b>Test Studio</b> in dark mode</sub></td>
 </tr>
 </table>
 
@@ -269,7 +266,7 @@ flowchart LR
 | --- | --- |
 | **1. Codebase ingestion** | Clones a public repository (or reads a local folder in development) and builds a blueprint: languages, frameworks, dependencies, existing test suites, HTTP routes, committed secrets and debug flags. Reads its Playwright tests, which every run then replays as saved tests. Nothing in the repository is executed on the server. |
 | **2A. AI QA agent** | Analyzes the live page (rendering JS apps in a real browser), turns the written goal into steps, plans smoke / scenario / content / linked-page tests, and runs them in Playwright. With a real model, an AI explorer reaches the goal in a live browser once, records the steps as a reusable test, and writes negative tests for every validated form (empty required fields, malformed email). Every new test is then run on a deliberately broken copy of its page; one that still passes is marked as checking nothing — coverage is never overstated. |
-| **Test Studio** | Write a test in plain English (*"log in as demo / secret, add the backpack to the cart, check the cart shows 1"*). The AI model (or the rule-based planner without one) turns it into steps from a fixed vocabulary, and every step is checked against the live page before anything runs. Review and edit the steps, save the test, run it, or export it as a Playwright `.spec.ts`. Saved tests run in every pipeline run and self-heal like the rest. |
+| **Test Studio** | Write a test in plain English (*"log in as demo / secret, add the backpack to the cart, check the cart shows 1"*). The AI model (or the rule-based planner without one) turns it into steps from a fixed vocabulary, and every step is checked against the live page before anything runs. A check on a heading names the tag the page really uses (an `h2` tagline is not checked as an `h1`). Review and edit the steps, save the test, export it as a Playwright `.spec.ts`, or delete it (its past runs keep their results). **Run** starts a run of just that test: it appears in Runs with its own report, steps, screenshots and trace, and is compared only with that test's earlier runs. Saved tests also run in every full pipeline run and self-heal like the rest. |
 | **Repository tests** | Reports the repository's own unit tests: CI results on the run's commit (GitHub), or a sandboxed run (pytest, npm test, go test) with no network access and no access to the server or its secrets. Failing tests fail the run. |
 | **Self-healing** | When a locator breaks, the engine tries stored fallbacks, then a fingerprint scan of the live DOM (scoring attributes, text, position, structure). It refuses look-alikes and elements whose kind changed. |
 | **2B. Attacker agent** | Scope-checked security scan. Passive by default (headers, cookies, CORS, TLS, forms, information disclosure — one GET per page, no payloads). Optional active (DAST) mode sends reflected-XSS, SQL-injection and open-redirect probes to apps you own, confirmed by running each XSS payload in a real browser. AI triage prioritizes findings and drafts a fix — reasoning only over findings already in scope. |
@@ -336,15 +333,19 @@ flowchart LR
     Q --> R
     R --> SV["💾 Save test"]
     SV --> RUN["▶️ Runs in every pipeline\n(self-heals like the rest)"]
+    SV --> ONE["▶️ Run now: a run of its own\nreport · steps · trace in Runs"]
     SV --> X["📤 Export Playwright .spec.ts"]
+    SV --> DEL["🗑️ Delete\npast runs keep their results"]
     IMP["📥 Import .spec.ts\n(read as text, never executed)"] --> SV
     classDef n fill:#e4f1e8,stroke:#2a6a46,color:#17402c
     classDef w fill:#fbf0d4,stroke:#d99a1f,color:#5c4300
-    class OK,RUN,X,SV,R n
+    class OK,RUN,ONE,X,DEL,SV,R n
     class Q w
 ```
 
 **Key features:**
+- **Run one test as a run** — *Run* on a saved test queues a pipeline run of just that test (the worker runs it, like any run). The row links to it as *Run #N*. It sends no Slack alert, commit status or deploy, and does not replace the project's last full run.
+- **Checks match the page** — the AI is told each heading's tag, and a heading check that names the wrong one is corrected with a note, so a saved test does not fail every run on a guessed `h1`.
 - **Suggest from my code** — ranks the user flows most worth testing from the repository's routes and the live page.
 - **Import Playwright tests** — lines the importer cannot read (a helper, `process.env`) are listed, never guessed.
 - **Honesty built in** — a test that cannot fail is flagged, an AI-written test is quarantined until trusted, and any part of a goal that could not be tested says so.
@@ -493,9 +494,9 @@ flowchart LR
     AG ==>|every LLM call| CH
     subgraph CH["LLM fallback chain — largest context window first"]
         direction LR
-        G1["Gemini"] -->|rate limit| G2["NVIDIA Nemotron"] -->|rate limit| G3["NVIDIA Gemma"] -->|rate limit| G4["Groq"]
+        G1["Gemini"] -->|limit · busy · slow| G2["NVIDIA Nemotron"] -->|limit · busy · slow| G3["NVIDIA Kimi"] -->|limit · busy · slow| G4["Groq"]
     end
-    CH -.->|"a provider that hit its limit is left out until it resets\nthe run continues on the next"| AG
+    CH -.->|"a failing provider rests for a while\nthe run continues on the next"| AG
     classDef a fill:#e4f1e8,stroke:#2a6a46,color:#17402c
     classDef m fill:#fbf0d4,stroke:#d99a1f,color:#5c4300
     class PL,EX,FA,HE,OR a
@@ -511,6 +512,19 @@ flowchart LR
 | **Failure Analyzer** | Classifies why a test failed and decides whether healing can help | `agents/analyzer/` |
 | **AI Healer** | Proposes a replacement locator, accepted only if a re-run passes | `agents/healer/` |
 | **Orchestrator** | Coordinates agents with a recovery policy (retry, heal, abort) | `agents/orchestration/` |
+
+**How the chain stays fast and keeps answering:**
+
+| When a provider… | The chain… |
+| --- | --- |
+| hits its rate limit | rests it until its `Retry-After` (60 s without one) and asks the next |
+| has used up its daily quota | rests it for an hour |
+| rejects the key, or no longer serves the model (HTTP 404/410) | rests it for an hour and logs a warning: a retired model is not tried first on every call |
+| is overloaded or down (5xx, timeout) | rests it for 30 s |
+| is slower than its usual time for a request that size | also asks the next one; the first valid answer wins |
+| is asked after the caller's time is up (each run step passes its time limit down) | does not start the call, and never counts the caller's deadline against the provider |
+
+Each provider gets its own number of calls at once (`LLM_CONCURRENCY`), so extra calls wait for a slot instead of drawing rate-limit errors. Every call asks for a reasoning level that fits it (`low` for most), with room on top for the model's thinking. Every call writes one `llm call` log line (provider, time, tokens, outcome), and `python -m agents.llm.check` asks every provider once, the way the app does.
 
 > [!NOTE]
 > **A web page cannot steer an agent.** Text from the site reaches the AI only as fenced, untrusted data, and every action the AI proposes is checked in code (guardrails, selector whitelist, heal checks, scan scope). See [`agents/llm/untrusted.py`](backend/agents/llm/untrusted.py).
@@ -539,7 +553,7 @@ flowchart TB
         direction LR
         Planner["Planner"] ~~~ Explorer["Explorer"] ~~~ Analyzer["Analyzer"] ~~~ Healer["Healer"] ~~~ Orch["Orchestrator"]
     end
-    LLM[["🔗 LLM fallback chain\nGemini → Nemotron → Gemma → Groq"]]
+    LLM[["🔗 LLM fallback chain\nGemini → Nemotron → Kimi → Groq"]]
     Engine["🎭 Playwright engine\nChromium · Firefox · WebKit\nbackend/engine/"]
     Ingest["📦 Codebase ingestion\nbackend/ingestion/"]
     DB[("🗄️ Firestore or local JSON")]
@@ -640,7 +654,7 @@ Every number is generated by a script in this repository, and the two benchmarks
 | **Security and robustness** — SSRF, access control, input limits, webhook signatures, rate limits | 52 of 52 checks pass |
 | **Load** — one API worker, [details](docs/load-test.md) | ~600–700 requests/s from 1 to 100 concurrent clients (p95 250 ms, no errors); 8 pipeline runs at once finish in 27 s at ~460 MB |
 | **Accessibility** | WCAG 2.1 AA (axe) on every dashboard page, light and dark |
-| **Automated tests** | 2,000+ backend, engine and end-to-end tests and 95 frontend unit tests, in CI; both benchmarks gate every change |
+| **Automated tests** | 2,300+ backend, engine and end-to-end tests and 105 frontend unit tests, in CI; both benchmarks gate every change |
 
 ### ⚡ Load test: throughput stays flat, zero errors
 
@@ -778,7 +792,7 @@ cd backend && python -m security http://127.0.0.1:8000/?q=x --active
 
 ## ⚙️ Configuration and deployment
 
-Production runs on one AWS EC2 instance (API + dashboard, a pipeline worker and Caddy for HTTPS; see [`deploy/aws-ec2`](deploy/aws-ec2/README.md)) with Firebase (Authentication and Firestore).
+Production runs at **[testsphere.tech](https://testsphere.tech)** on one AWS EC2 instance (API + dashboard, a pipeline worker and Caddy for HTTPS; see [`deploy/aws-ec2`](deploy/aws-ec2/README.md)) with Firebase (Authentication and Firestore). After CI passes on `main`, the Deploy workflow publishes the images and the instance pulls them within a few minutes, checks health, and rolls back if the new version is unhealthy.
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'primaryColor':'#e4f1e8','primaryBorderColor':'#2a6a46','primaryTextColor':'#17402c','lineColor':'#2a6a46','clusterBkg':'#fbfaf7','clusterBorder':'#d6cfc5'}}}%%
@@ -788,7 +802,7 @@ flowchart LR
     CD --> EC2
     subgraph EC2["☁️ AWS EC2"]
         direction TB
-        Caddy["🔒 Caddy — HTTPS"] --> App["API + dashboard\nFastAPI · React build"]
+        Caddy["🔒 Caddy — HTTPS\ntestsphere.tech"] --> App["API + dashboard\nFastAPI · React build"]
         Worker["⚙️ Pipeline worker\nPIPELINE_EXECUTION=worker"]
     end
     App <--> FB[("🔥 Firebase\nAuth · Firestore")]
@@ -809,7 +823,8 @@ flowchart LR
 | --- | --- |
 | `FIREBASE_CREDENTIALS`, `FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN` | Database and sign-in |
 | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_BASE_URL` | AI model (`mock` · `local` Ollama · any OpenAI-compatible `api`) |
-| `LLM_PROVIDER=chain`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY` | Fallback chain: Gemma → Nemotron → Groq → Gemini; `python -m agents.llm.check` tests every provider |
+| `LLM_PROVIDER=chain`, `LLM_CHAIN`, `GEMINI_API_KEY`, `NVIDIA_API_KEY` (or `NVIDIA_NEMOTRON_API_KEY`, `NVIDIA_KIMI_API_KEY`), `GROQ_API_KEY` | Fallback chain: Gemini → Nemotron → Kimi → Groq by default; `python -m agents.llm.check` tests every provider |
+| `LLM_CONCURRENCY` | Calls at once per provider, e.g. `gemini=3,groq=4,nvidia-kimi=2` (default 3 each) |
 | `SECURITY_SCAN_ALLOWED_HOSTS` | Hosts the scanner may contact |
 | `SECURITY_ACTIVE_SCAN` | Enable DAST probes (off by default) |
 | `REQUIRE_DOMAIN_VERIFICATION` | Domain ownership check for active scans (`auto` / `on` / `off`) |
@@ -817,6 +832,7 @@ flowchart LR
 | `TOKEN_ENCRYPTION_KEY` | Encrypts connected GitHub tokens (required when hosted) |
 | `PIPELINE_EXECUTION=worker` | Move pipeline runs to a separate worker service |
 | `DASHBOARD_URL` | Base URL for Slack alerts and GitHub commit statuses |
+| `DOMAIN`, `ALSO_SERVE` (server's `deploy/aws-ec2/.env`) | The site's domain, with a free HTTPS certificate, and more names for the same site (`www.` redirects to it) |
 
 Full reference — every setting, the two Docker images, the worker, Firestore rules and indexes, and CI — in the [Deployment & Operations Guide](docs/deployment-operations.md).
 

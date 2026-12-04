@@ -32,7 +32,7 @@ flowchart LR
   end
 
   subgraph LLM["LLM fallback chain"]
-    Gemma["NVIDIA Gemma"] --> Nemo["NVIDIA Nemotron"] --> Groq["Groq"] --> Gemini["Gemini"]
+    Gemini["Gemini"] --> Nemo["NVIDIA Nemotron"] --> Kimi["NVIDIA Kimi"] --> Groq["Groq"]
   end
 
   Engine["Execution engine<br/>Playwright: Chromium, Firefox, WebKit<br/>backend/engine/"]
@@ -76,9 +76,10 @@ flowchart LR
 | **AI Healer** | Proposes a replacement locator, validated by re-running before it is accepted | `agents/healer/` |
 | **Orchestrator** | Coordinates the agents with a recovery policy (retry, heal, abort) | `agents/orchestration/` |
 
-All agents share one **LLM fallback chain**: NVIDIA Gemma, then NVIDIA Nemotron, Groq and Gemini
-(`agents/llm/providers/chain.py`). A provider that hits its rate limit or quota is left out until it resets, so the
-rest of a run continues on the next. Everything an agent reads from the website is fenced as untrusted text, and
+All agents share one **LLM fallback chain**, largest context window first: Gemini, then NVIDIA Nemotron, NVIDIA Kimi
+and Groq (`agents/llm/providers/chain.py`). A provider that hits its rate limit or quota, is overloaded, or no longer
+serves its model is left out for a while, so the rest of a run continues on the next; a provider slower than usual is
+joined by the next one, and the first valid answer wins. Everything an agent reads from the website is fenced as untrusted text, and
 every action it proposes is checked in code, so a page cannot steer an agent
 (`agents/llm/untrusted.py`).
 
