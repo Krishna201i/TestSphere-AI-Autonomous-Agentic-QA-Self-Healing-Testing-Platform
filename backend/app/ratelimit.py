@@ -88,15 +88,23 @@ def _take(kind: str, client: str, rate: float, burst: float) -> float:
 
 
 class ClientRateLimit:
-    """ASGI middleware: 429 with Retry-After for a client over its budget (every request but health checks)."""
+    """ASGI middleware: 429 with Retry-After for a client over its budget.
 
-    def __init__(self, app: Any) -> None:
+    Only API requests count: paths whose first segment is ``api`` or one the API
+    routes answer at without it (*api_segments*).  The dashboard's own files
+    (``/``, ``/assets/...``), when this process serves them, are not API calls:
+    counting them let one page load's chunks spend the budget its API calls need."""
+
+    def __init__(self, app: Any, api_segments: frozenset[str]) -> None:
         self.app = app
+        self.api_segments = api_segments | {"api"}
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http" or scope.get("method") == "OPTIONS":
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
+        if (path.split("/", 2)[1] if path.startswith("/") else "") not in self.api_segments:
+            return await self.app(scope, receive, send)
         path = path[4:] if path.startswith("/api/") else path
         if path == _EXEMPT or path.startswith(_EXEMPT + "/"):
             return await self.app(scope, receive, send)

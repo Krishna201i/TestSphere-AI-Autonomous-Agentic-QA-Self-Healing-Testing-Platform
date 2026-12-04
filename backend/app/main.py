@@ -124,28 +124,7 @@ async def database_unavailable(_request: Request, exc: StoreUnavailableError) ->
     return JSONResponse(status_code=503, content={"detail": f"Database unavailable: {exc}"})
 
 
-# Middleware added last runs first.  From the inside out:
-# A flood from one address gets 429s, not the API
-app.add_middleware(ClientRateLimit)
-
-# Security headers on every response (429s included); oversized bodies refused before reading
-app.add_middleware(HardeningMiddleware)
-
-# CORS: only for a dashboard hosted on another origin (CORS_ORIGINS).  Outside
-# the two above, so their early answers (413, 429) carry its headers too: a
-# dashboard on another origin then sees the 413 or 429, not a CORS error
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Outermost: request ids and the access log cover CORS answers too
-app.add_middleware(RequestContextMiddleware)
-
-# Include API routes (both under /api prefix and root for full compatibility)
+# The API routers: included below both under /api and at the root
 api_routers = [
     health_router,
     projects_router,
@@ -167,6 +146,30 @@ api_routers = [
     studio_router,
     heals_router,
 ]
+
+# Middleware added last runs first.  From the inside out:
+# A flood from one address gets 429s, not the API
+# Rate-limit API paths only, not the dashboard's own files (mounted at / below)
+app.add_middleware(ClientRateLimit, api_segments=frozenset(
+    route.path.split("/")[1] for router in api_routers for route in router.routes))
+
+# Security headers on every response (429s included); oversized bodies refused before reading
+app.add_middleware(HardeningMiddleware)
+
+# CORS: only for a dashboard hosted on another origin (CORS_ORIGINS).  Outside
+# the two above, so their early answers (413, 429) carry its headers too: a
+# dashboard on another origin then sees the 413 or 429, not a CORS error
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Outermost: request ids and the access log cover CORS answers too
+app.add_middleware(RequestContextMiddleware)
+
 for router in api_routers:
     app.include_router(router, prefix="/api")
     app.include_router(router)

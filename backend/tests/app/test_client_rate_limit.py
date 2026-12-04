@@ -55,3 +55,25 @@ def test_without_trusted_proxies_the_peer_is_the_client(monkeypatch):
     assert ratelimit.client_address(scope) == "5.5.5.5"
     monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 1)
     assert ratelimit.client_address(scope) == "1.1.1.1"
+
+
+def test_the_dashboards_own_files_never_spend_the_api_budget(limits):
+    # One page load fetches many chunks: they must leave its API calls their budget
+    for _ in range(20):
+        limits.get("/", headers=_from("4.4.4.4"))
+        limits.get("/assets/not-a-chunk.js", headers=_from("4.4.4.4"))
+    assert limits.get("/api/system", headers=_from("4.4.4.4")).status_code == 200
+
+
+def test_the_api_without_its_prefix_is_still_limited(limits):
+    codes = [limits.get("/system", headers=_from("3.3.3.3")).status_code for _ in range(7)]
+    assert codes.count(429) == 2
+
+
+def test_no_api_path_is_mistaken_for_a_dashboard_file():
+    from app import main
+
+    segments = {route.path.split("/")[1] for router in main.api_routers for route in router.routes}
+    assert "" not in segments  # "/" is the dashboard
+    if main.target_dir.exists():
+        assert not segments & {p.name for p in main.target_dir.iterdir()}
