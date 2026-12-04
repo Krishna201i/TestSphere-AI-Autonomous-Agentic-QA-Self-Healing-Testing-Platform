@@ -67,7 +67,8 @@ def create_test_execution(
 @router.get("", response_model=list[TestExecutionResponse])
 def list_test_executions(
     test_case_id: int | None = Query(None, description="Filter by parent TestCase ID"),
-    limit: int | None = Query(None, ge=1, le=1000, description="Only the newest N (still returned oldest first)"),
+    # Never everything: executions grow with every run (tests x runs a day)
+    limit: int = Query(200, ge=1, le=1000, description="Only the newest N (still returned oldest first)"),
     db: Store = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> list[Record]:

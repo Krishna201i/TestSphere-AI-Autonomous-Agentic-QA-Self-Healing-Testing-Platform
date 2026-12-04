@@ -3,6 +3,8 @@ Tests for the /security and /audit API routers (scanner network stubbed,
 isolated in-memory store).
 """
 
+import json
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -488,3 +490,17 @@ def test_an_active_scan_of_an_unverified_host_is_refused_until_it_is_verified(ac
     allowed = active_client.post("/api/security/scan", json=body, headers=headers)
     assert allowed.status_code == 200, allowed.text
     assert any(f["check_id"] == "SEC-XSS-REFLECTED" for f in allowed.json()["findings"])
+
+
+def test_the_findings_list_is_bounded_newest_first(client) -> None:
+    # Every finding of every target in one response had no ceiling (L13)
+    from app.database.session import get_store
+
+    db = get_store()
+    for i in range(12):
+        db.insert("security_findings", key=f"k{i}", target_url="https://a.test", last_seen=f"2026-01-{i + 1:02d}",
+                  first_seen="2026-01-01", owner_uid="local-dev", status="open", ai=None,
+                  data=json.dumps({"title": f"f{i}", "check_id": "x"}))
+    listed = client.get("/api/security/findings?limit=5").json()
+    assert [f["key"] for f in listed] == ["k11", "k10", "k9", "k8", "k7"]
+    assert client.get("/api/security/findings?limit=6000").status_code == 422

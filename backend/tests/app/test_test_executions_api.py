@@ -170,3 +170,20 @@ def test_list_limit_returns_the_newest_oldest_first_and_stats_count_all():
     assert len(client.get("/api/test-executions").json()) == len(statuses)
 
     assert client.get("/api/test-executions/stats").json() == {"total": 5, "passed": 3, "healed": 1, "failed": 1}
+
+
+def test_a_list_without_a_limit_is_bounded():
+    # Executions grow with every run: never all of them in one response (M5)
+    from fastapi.testclient import TestClient
+
+    from app.database.session import get_store
+    from app.main import app
+
+    db = get_store()
+    for _ in range(205):
+        db.insert("test_executions", test_case_id=1, status="PASSED", owner_uid="local-dev")
+    client = TestClient(app)
+    listed = client.get("/api/test-executions").json()
+    assert len(listed) == 200 and listed[-1]["id"] == 205  # the newest 200, oldest first
+    assert client.get("/api/test-executions?limit=5000").status_code == 422
+    assert client.get("/api/test-executions/stats").json()["total"] == 205  # still counted in full

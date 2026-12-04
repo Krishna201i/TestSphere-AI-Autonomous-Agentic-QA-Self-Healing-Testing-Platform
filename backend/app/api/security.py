@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
 from app.auth import User, actor_for, get_current_user, scope
@@ -272,10 +272,12 @@ def scan_result(db: Store, scanner: PassiveScanner, snap, url: str, *, actor: st
 
 @router.get("/findings", status_code=status.HTTP_200_OK)
 def list_findings(
-    target_url: str | None = None, db: Store = Depends(get_db), user: User = Depends(get_current_user),
+    target_url: str | None = None,
+    limit: int = Query(1000, ge=1, le=5000, description="Only the N most recently seen"),
+    db: Store = Depends(get_db), user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     """The caller's tracked findings (optionally for one target), most recently seen first."""
-    return [store.serialize(row) for row in store.list_findings(db, target_url, **scope(user))]
+    return [store.serialize(row) for row in store.list_findings(db, target_url, limit=limit, **scope(user))]
 
 
 @router.post("/findings/{key}/approve", status_code=status.HTTP_200_OK)

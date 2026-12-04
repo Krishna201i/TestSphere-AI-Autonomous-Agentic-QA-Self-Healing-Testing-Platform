@@ -63,10 +63,10 @@ def get_finding(db: Store, key: str, **filters: Any) -> Record | None:
     return db.find_one(SECURITY_FINDINGS, key=key, **filters)
 
 
-def list_findings(db: Store, target_url: str | None = None, **filters: Any) -> list[Record]:
+def list_findings(db: Store, target_url: str | None = None, limit: int | None = None, **filters: Any) -> list[Record]:
     if target_url:
         filters["target_url"] = target_url
-    return db.find(SECURITY_FINDINGS, order_by="last_seen", descending=True, **filters)
+    return db.find(SECURITY_FINDINGS, order_by="last_seen", descending=True, limit=limit, **filters)
 
 
 def save_scan(
