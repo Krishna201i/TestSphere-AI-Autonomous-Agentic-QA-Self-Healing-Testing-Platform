@@ -163,6 +163,27 @@ async def test_a_failure_landing_with_the_answer_is_still_benched(fast_hedge):
         assert answer.provider == "nvidia-nemotron" and benched_for("nvidia-gemma") > 0
 
 
+async def test_an_answer_landing_with_a_deadline_error_still_wins(fast_hedge, monkeypatch):
+    from agents.llm.exceptions import LLMDeadlineError
+
+    for _ in range(8):  # which of the two finished tasks is looked at first varies from run to run
+        chain_mod.reset_benches()
+        gate = asyncio.Event()
+
+        async def together(request, gate=gate):
+            model = json.loads(request.content)["model"]
+            if model == NEMOTRON:
+                asyncio.get_running_loop().call_soon(gate.set)
+            await gate.wait()
+            if model == GEMMA:
+                raise LLMDeadlineError("No time left before the caller's deadline.", provider="nvidia-gemma")
+            return httpx.Response(200, json=completion(f"from {model}"))
+
+        async with asyncio.timeout(3):
+            answer = await make(together).generate(REQ)
+        assert answer.provider == "nvidia-nemotron"  # the first valid answer wins
+
+
 async def test_no_hedge_when_the_next_provider_has_no_free_slot(fast_hedge, monkeypatch):
     monkeypatch.setenv("LLM_CONCURRENCY", "nvidia-nemotron=1")
     for name in ("groq", "gemini"):  # Nemotron, its slot full, is the only other provider

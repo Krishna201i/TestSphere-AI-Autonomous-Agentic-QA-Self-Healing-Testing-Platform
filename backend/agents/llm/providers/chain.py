@@ -176,7 +176,8 @@ class ChainProvider(LLMClient):
                     pending.add(hedge)
                     names[hedge] = spare[0]
             while True:
-                for task in sorted(done, key=lambda t: t.exception() is None):  # a failure beside an answer is benched
+                # A provider failure beside an answer is still benched; an answer beats a deadline or a bug
+                for task in sorted(done, key=self._settle_order):
                     exc = task.exception()
                     if exc is None:
                         return task.result(), self._in_order(names, failed), len(names)
@@ -192,6 +193,14 @@ class ChainProvider(LLMClient):
                 task.cancel()
             # return_exceptions absorbs only the children's cancellation, never this task's own
             await asyncio.gather(*names, return_exceptions=True)
+
+    @staticmethod
+    def _settle_order(task: asyncio.Task) -> int:
+        """0: a provider's failure (bench it), 1: an answer, 2: the caller's deadline or a bug."""
+        exc = task.exception()
+        if exc is None:
+            return 1
+        return 0 if isinstance(exc, LLMError) and not isinstance(exc, LLMDeadlineError) else 2
 
     @staticmethod
     def _in_order(names: dict, failed: dict[str, LLMError]) -> list[tuple[str, LLMError]]:
