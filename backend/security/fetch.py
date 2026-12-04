@@ -38,12 +38,14 @@ async def get_capped(client: httpx.AsyncClient, url: str, *, limit: int = MAX_BO
 
 
 async def _read_decoded(res: httpx.Response, limit: int) -> bytes:
-    if res.is_stream_consumed:  # a transport that hands over a body already in memory (a mock): nothing to bound
-        return res.content[:limit]
+    # Refused before anything else, whatever the transport: which decoders httpx has
+    # depends on the packages installed (zstandard, brotli), never on this policy
     encoding = res.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("", "identity") and encoding not in _WBITS:
         raise httpx.DecodingError(f"Unsupported Content-Encoding {encoding!r} (only {ACCEPT_ENCODING} are accepted)",
                                   request=res.request)
+    if res.is_stream_consumed:  # a transport that hands over a body already in memory (a mock): nothing to bound
+        return res.content[:limit]
     decoder = zlib.decompressobj(_WBITS[encoding]) if encoding in _WBITS else None
     chunks: list[bytes] = []
     size = 0

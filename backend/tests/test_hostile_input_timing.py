@@ -186,7 +186,7 @@ async def test_a_compression_bomb_never_expands_past_the_cap(wbits):
 
 async def test_an_encoding_it_did_not_offer_is_refused_not_decoded():
     def handler(request):  # zstd: 6 KB can be 200 MB, and its decoder cannot be bounded
-        return httpx.Response(200, headers={"content-encoding": "zstd"}, content=b"any zstd frame")
+        return httpx.Response(200, headers={"content-encoding": "zstd"}, content=_over_the_wire(b"any zstd frame"))
 
     async with _client(handler) as client:
         with pytest.raises(httpx.DecodingError, match="zstd"):
@@ -222,3 +222,12 @@ async def test_the_analysis_says_when_a_page_was_cut_off(monkeypatch):
     result = await URLAnalyzerService.analyze_live_website("https://big.example/")
     assert result["html_truncated"] is True and result["html_bytes"] == MAX_BODY_BYTES
     assert any("only its first 2 MB was read" in e["message"] for e in result["events"])
+
+
+async def test_the_encoding_policy_does_not_depend_on_installed_decoders():
+    # A body already in memory (no stream to bound) is still refused: httpx decodes zstd only
+    # when zstandard happens to be installed, and br only with brotli
+    for encoding in ("zstd", "br", "compress"):
+        async with _client(lambda request, e=encoding: httpx.Response(200, headers={"content-encoding": e}, content=b"x")) as client:
+            with pytest.raises(httpx.DecodingError, match=encoding):
+                await get_capped(client, "https://site.test/")
