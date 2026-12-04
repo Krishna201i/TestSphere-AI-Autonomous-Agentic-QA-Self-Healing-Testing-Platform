@@ -49,15 +49,13 @@ def _signed_in(authorization: str | None) -> bool:
 
 
 def _auth_config() -> dict[str, Any]:
-    # Public Firebase web config (not secret) so the dashboard can render sign-in
+    # Public Supabase config (the publishable key is not secret) so the dashboard can render sign-in
     return {
         "required": settings.AUTH_REQUIRED,
-        "provider": "firebase" if settings.AUTH_REQUIRED else "local",
-        "firebase": {
-            "apiKey": settings.FIREBASE_WEB_API_KEY,
-            "authDomain": settings.FIREBASE_AUTH_DOMAIN
-            or (f"{settings.FIREBASE_PROJECT_ID}.firebaseapp.com" if settings.FIREBASE_PROJECT_ID else ""),
-            "projectId": settings.FIREBASE_PROJECT_ID,
+        "provider": "supabase" if settings.AUTH_REQUIRED else "local",
+        "supabase": {
+            "url": settings.SUPABASE_URL,
+            "publishableKey": settings.SUPABASE_PUBLISHABLE_KEY,
         } if settings.AUTH_REQUIRED else None,
     }
 

@@ -187,7 +187,7 @@ def test_a_call_is_recorded_with_its_room_including_the_thinking_allowance(caplo
 
 def test_signed_in_system_info_shows_provider_stats(monkeypatch):
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
-    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"sub": "alice", "email": "a@example.com"})
     monkeypatch.setenv("LLM_PROVIDER", "chain")
     monkeypatch.setenv("GROQ_API_KEY", "gq")
     telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
@@ -204,18 +204,18 @@ def _count_run_reads(store, monkeypatch) -> list[int]:
 
 def test_system_info_reads_no_run_records_without_a_worker(monkeypatch, fresh_store):
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
-    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"sub": "alice", "email": "a@example.com"})
     monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "inline")
     monkeypatch.setenv("LLM_PROVIDER", "chain")
     monkeypatch.setenv("GROQ_API_KEY", "gq")
     reads = _count_run_reads(fresh_store, monkeypatch)
     TestClient(app).get("/api/system", headers={"Authorization": "Bearer t"})
-    assert reads == []  # the dashboard polls this every minute: Firestore reads are a daily quota
+    assert reads == []  # the dashboard polls this every minute: each read is a database round trip
 
 
 def test_system_info_reads_the_workers_stats_once_a_minute(monkeypatch, fresh_store):
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
-    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"sub": "alice", "email": "a@example.com"})
     monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "worker")
     monkeypatch.setenv("LLM_PROVIDER", "chain")
     monkeypatch.setenv("GROQ_API_KEY", "gq")
@@ -229,7 +229,7 @@ def test_system_info_reads_the_workers_stats_once_a_minute(monkeypatch, fresh_st
 def test_system_info_shows_the_workers_stats_from_its_last_heartbeat(monkeypatch, fresh_store):
     monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "worker")
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
-    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"sub": "alice", "email": "a@example.com"})
     monkeypatch.setenv("LLM_PROVIDER", "chain")
     monkeypatch.setenv("GROQ_API_KEY", "gq")
     worker_groq = {"calls": 40, "ok_rate": 0.95, "p50_ms": 3000, "p90_ms": 9000}

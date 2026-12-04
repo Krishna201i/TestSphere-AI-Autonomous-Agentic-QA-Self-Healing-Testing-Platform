@@ -141,7 +141,7 @@ function SystemDetails({ h, system }) {
 export default function TopNav({ page, onNavigate, onMenu }) {
   const { health, audit, system, operator, setOperator } = useWorkspace();
   const auth = useAuth();
-  const signedIn = auth.mode === 'firebase';
+  const signedIn = auth.mode === 'supabase';
   const displayName = (signedIn ? (auth.user.name || auth.user.email) : operator) || 'Account';
   const h = healthStats(health);
   const menu = useMenu();

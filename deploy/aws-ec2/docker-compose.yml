@@ -14,6 +14,8 @@
 #     && GIT_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
 # Secrets come from SSM Parameter Store (/testsphere/*) via fetch-env.sh into
 # /opt/testsphere/secrets.env; settings that are not secret live here.
+# Data, sign-in and run artifacts live in Supabase (DATABASE_URL, SUPABASE_URL,
+# SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY in SSM; see store-secrets.py).
 #
 # Images: continuous deployment (cd/pull-deploy.sh) writes the published
 # ghcr.io digests to this folder's .env as TESTSPHERE_IMAGE and
@@ -55,16 +57,17 @@ x-backend: &backend
     # Active (DAST) scanning sends real XSS/SQLi/open-redirect payloads.
     # On for authorized testing — aim it at staging/demo, not live prod data.
     SECURITY_ACTIVE_SCAN: "true"
-    # ...and only for these Firebase uids (comma-separated; set in this folder's
-    # .env next to DOMAIN). Empty = nobody, so no guest or other user can.
+    # ...and only for these user ids (Supabase Auth, comma-separated; set in this
+    # folder's .env next to DOMAIN). Empty = nobody, so no other user can.
     SECURITY_ACTIVE_SCAN_USERS: ${SECURITY_ACTIVE_SCAN_USERS:-}
-    # Run artifacts: the data volume by default, or an S3 bucket (README:
-    # "Artifacts in S3"), set in this folder's .env
-    ARTIFACT_STORE: ${ARTIFACT_STORE:-local}
-    ARTIFACT_BUCKET: ${ARTIFACT_BUCKET:-}
-    AWS_REGION: ap-southeast-2
+    # Run artifacts (screenshots, traces) in the private Supabase Storage
+    # bucket, shared by the API and the worker and kept across redeploys.
+    # Fixed, not read from .env: an ARTIFACT_STORE=s3 left there from the S3
+    # days would otherwise break every screenshot save
+    ARTIFACT_STORE: supabase
+    ARTIFACT_BUCKET: testsphere-artifacts
   volumes:
-    - testsphere-data:/app/backend/data   # artifacts (screenshots, traces) the API serves and the worker writes
+    - testsphere-data:/app/backend/data   # working files: a run's artifacts before upload, repository clones
 
 services:
   backend:

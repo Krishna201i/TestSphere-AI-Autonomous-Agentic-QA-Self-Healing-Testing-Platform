@@ -7,7 +7,6 @@ Does not hardcode any sensitive information.
 
 import json
 import os
-from pathlib import Path
 from typing import Annotated
 
 from dotenv import load_dotenv
@@ -16,7 +15,7 @@ from pydantic_settings import BaseSettings, NoDecode
 
 # Load .env into the process environment first: several defaults below are
 # derived from other variables via os.getenv (e.g. DATABASE_BACKEND from
-# FIREBASE_CREDENTIALS), which pydantic-settings' own .env loading does not
+# DATABASE_URL), which pydantic-settings' own .env loading does not
 # cover.  Real environment variables still take precedence.
 load_dotenv()
 
@@ -25,8 +24,8 @@ def _default_database_backend() -> str:
     explicit = os.getenv("DATABASE_BACKEND")
     if explicit:
         return explicit.strip().lower()
-    if os.getenv("FIREBASE_CREDENTIALS") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS") or os.getenv("FIRESTORE_EMULATOR_HOST"):
-        return "firestore"
+    if os.getenv("DATABASE_URL"):
+        return "postgres"
     return "local"
 
 
@@ -72,51 +71,16 @@ def _default_allow_private_targets() -> bool:
 
 
 def _default_auth_required() -> bool:
-    """Sign-in is required once Firebase is configured, unless explicitly turned off."""
+    """Sign-in is required once Supabase is configured, unless explicitly turned off."""
     explicit = os.getenv("AUTH_REQUIRED")
     if explicit is not None:
         return explicit.lower() in ("true", "1")
-    return bool(os.getenv("FIREBASE_CREDENTIALS") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+    return bool(os.getenv("SUPABASE_URL"))
 
 
-def _default_firebase_project_id() -> str:
-    """FIREBASE_PROJECT_ID, else the project_id inside the service-account JSON.
-
-    The JSON is found the way the database finds it (quoted values, a Render
-    Secret File given by name), so sign-in and Firestore agree on the project.
-    """
-    explicit = os.getenv("FIREBASE_PROJECT_ID")
-    if explicit:
-        return explicit
-    raw = (os.getenv("FIREBASE_CREDENTIALS") or "").strip()
-    try:
-        source = service_account_info(raw, SECRET_FILES_DIR) if raw else None
-        if isinstance(source, str):
-            with open(source, encoding="utf-8") as fh:
-                source = json.load(fh)
-        return str(source.get("project_id") or "") if isinstance(source, dict) else ""
-    except (OSError, ValueError):
-        return ""
-
-
-# Where Render mounts Secret Files (a Docker service only has them here)
-SECRET_FILES_DIR = Path("/etc/secrets")
-
-
-def service_account_info(credentials: str, secret_dir: Path) -> dict | str | None:
-    """FIREBASE_CREDENTIALS as the parsed key JSON or the path of the key
-    file; None when it names a file that exists neither as given nor in
-    *secret_dir*.  Tolerates the value being wrapped in quotes.  Raises
-    ``ValueError`` for malformed JSON."""
-    info = credentials.strip()
-    if len(info) >= 2 and info[0] == info[-1] and info[0] in "'\"":
-        info = info[1:-1].strip()
-    if info.startswith("{"):
-        return json.loads(info)
-    if Path(info).is_file():
-        return info
-    secret = secret_dir / Path(info).name
-    return str(secret) if secret.is_file() else None
+def _supabase_url() -> str:
+    """SUPABASE_URL without a trailing slash (https://<project-ref>.supabase.co)."""
+    return os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 
 
 class Settings(BaseSettings):
@@ -145,24 +109,30 @@ class Settings(BaseSettings):
     def _parse_cors_origins(cls, value):
         return _split_origins(value) if isinstance(value, str) else value
 
-    # Database settings (SQLite default for local development)
-    # Storage: "firestore" (production), "local" (JSON file, offline dev) or
-    # "memory" (tests).  Defaults to firestore when Firebase credentials or the
-    # emulator are configured, otherwise local.
+    # Storage: "postgres" (production: Supabase), "local" (JSON file, offline
+    # dev) or "memory" (tests).  Defaults to postgres when DATABASE_URL is set,
+    # otherwise local.
     DATABASE_BACKEND: str = Field(default_factory=lambda: _default_database_backend())
     LOCAL_DB_PATH: str = Field(default_factory=lambda: os.getenv("LOCAL_DB_PATH", "./data/local_db.json"))
-    # Service-account JSON (the whole key file contents) or a path to it
-    FIREBASE_CREDENTIALS: str = Field(default_factory=lambda: os.getenv("FIREBASE_CREDENTIALS", ""))
-    FIREBASE_PROJECT_ID: str = Field(default_factory=lambda: _default_firebase_project_id())
+    # PostgreSQL connection string: Supabase → Connect → Session pooler
+    # (postgresql://postgres.<ref>:<password>@aws-...pooler.supabase.com:5432/postgres)
+    DATABASE_URL: str = Field(default_factory=lambda: os.getenv("DATABASE_URL", "").strip())
+    # Connections each process (API, worker) keeps open at most
+    DB_POOL_MAX: int = Field(default_factory=lambda: max(1, int(os.getenv("DB_POOL_MAX", "5"))))
 
-    # Sign-in (Firebase Authentication).  When required, every API call needs
-    # a Firebase ID token and users only see their own data; when off, the
-    # API runs as a single local user (development).
+    # Supabase project: https://<project-ref>.supabase.co
+    SUPABASE_URL: str = Field(default_factory=_supabase_url)
+    # Public key handed to the dashboard for sign-in (sb_publishable_... or the
+    # legacy anon key): Supabase → Project settings → API keys.  Not a secret.
+    SUPABASE_PUBLISHABLE_KEY: str = Field(default_factory=lambda: os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip())
+    # Server-only key (sb_secret_... or the legacy service_role key): artifact
+    # storage and deleting a user's sign-in on account deletion.  Keep it secret.
+    SUPABASE_SECRET_KEY: str = Field(default_factory=lambda: os.getenv("SUPABASE_SECRET_KEY", "").strip())
+
+    # Sign-in (Supabase Auth).  When required, every API call needs a Supabase
+    # access token (or a personal API token) and users only see their own data;
+    # when off, the API runs as a single local user (development).
     AUTH_REQUIRED: bool = Field(default_factory=lambda: _default_auth_required())
-    # Public web-app config handed to the dashboard so it can show the login
-    # page (Firebase console → Project settings → General → Your apps).
-    FIREBASE_WEB_API_KEY: str = Field(default_factory=lambda: os.getenv("FIREBASE_WEB_API_KEY", ""))
-    FIREBASE_AUTH_DOMAIN: str = Field(default_factory=lambda: os.getenv("FIREBASE_AUTH_DOMAIN", ""))
 
     # Automated pipeline: scheduled re-runs are checked every
     # SCHEDULER_INTERVAL_SECONDS while the server is awake.  CRON_SECRET lets an
@@ -196,7 +166,7 @@ class Settings(BaseSettings):
         default_factory=lambda: os.getenv("SECURITY_ACTIVE_SCAN", "false").lower() in ("true", "1"))
     # With sign-in on, active scans need proof of site ownership (Security →
     # Sites for active testing): any account may attack the sites it verified.
-    # A comma-separated list of Firebase uids here narrows that to those
+    # A comma-separated list of user ids (Supabase Auth) here narrows that to those
     # accounts; empty is accepted only while proof is required (hosted).
     SECURITY_ACTIVE_SCAN_USERS: str = Field(
         default_factory=lambda: os.getenv("SECURITY_ACTIVE_SCAN_USERS", ""))
@@ -311,13 +281,12 @@ class Settings(BaseSettings):
     ALLOW_PRIVATE_TARGETS: bool = Field(default_factory=lambda: _default_allow_private_targets())
 
     # Test artifacts (screenshots, DOM snapshots, Playwright traces) kept per
-    # execution: "local" (ARTIFACTS_DIR on this server), "gcs" (a Cloud
-    # Storage bucket, e.g. the Firebase project's <project>.appspot.com) or
-    # "s3" (an S3 bucket, AWS credentials from the instance role), which
-    # survive redeploys and are shared with a separate worker.  Kept for
+    # execution: "local" (ARTIFACTS_DIR on this server) or "supabase" (a
+    # private Supabase Storage bucket, with SUPABASE_URL and SUPABASE_SECRET_KEY),
+    # which survives redeploys and is shared with a separate worker.  Kept for
     # ARTIFACT_RETENTION_DAYS (0 = until the execution or account is deleted).
     ARTIFACT_STORE: str = Field(default_factory=lambda: os.getenv("ARTIFACT_STORE", "local").strip().lower())
-    ARTIFACT_BUCKET: str = Field(default_factory=lambda: os.getenv("ARTIFACT_BUCKET", ""))
+    ARTIFACT_BUCKET: str = Field(default_factory=lambda: os.getenv("ARTIFACT_BUCKET", "testsphere-artifacts").strip())
     ARTIFACTS_DIR: str = Field(default_factory=lambda: os.getenv("ARTIFACTS_DIR", "./data/artifacts"))
     ARTIFACT_TRACES: bool = Field(
         default_factory=lambda: os.getenv("ARTIFACT_TRACES", "true").lower() in ("true", "1"))
@@ -389,8 +358,8 @@ def git_hosts() -> frozenset[str]:
 def pipeline_problem() -> str | None:
     if settings.PIPELINE_EXECUTION not in ("inline", "worker"):
         return f"PIPELINE_EXECUTION must be 'inline' or 'worker', not {settings.PIPELINE_EXECUTION!r}."
-    if settings.PIPELINE_EXECUTION == "worker" and settings.DATABASE_BACKEND != "firestore":
-        return (f"PIPELINE_EXECUTION=worker needs a database the API and the worker share (Firestore), "
+    if settings.PIPELINE_EXECUTION == "worker" and settings.DATABASE_BACKEND != "postgres":
+        return (f"PIPELINE_EXECUTION=worker needs a database the API and the worker share (PostgreSQL), "
                 f"but DATABASE_BACKEND is {settings.DATABASE_BACKEND!r}: queued runs would never be seen.")
     return None
 
@@ -398,12 +367,12 @@ def pipeline_problem() -> str | None:
 def startup_safety_problem() -> str | None:
     """Why this server must not start as configured, or None.
 
-    Sign-in defaults to off when no Firebase credentials are set.  On a public
+    Sign-in defaults to off when Supabase is not configured.  On a public
     server that would silently put every visitor in one shared account with
     all its data, so it has to be chosen explicitly (AUTH_REQUIRED=false).
     """
     if _hosted() and not settings.AUTH_REQUIRED and os.getenv("AUTH_REQUIRED") is None:
-        return ("Sign-in is off on a public server because no Firebase credentials are set: every visitor "
-                "would share one account and all of its data. Set FIREBASE_CREDENTIALS (sign-in then turns "
-                "on), or set AUTH_REQUIRED=false to run without sign-in on purpose.")
+        return ("Sign-in is off on a public server because SUPABASE_URL is not set: every visitor "
+                "would share one account and all of its data. Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY "
+                "(sign-in then turns on), or set AUTH_REQUIRED=false to run without sign-in on purpose.")
     return pipeline_problem()

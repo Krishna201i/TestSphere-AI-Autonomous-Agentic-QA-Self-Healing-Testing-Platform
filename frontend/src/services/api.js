@@ -18,7 +18,7 @@ const BASE_URL = getApiBase();
 /** Where the dashboard sends API calls, for display ("same origin" when proxied). */
 export const API_BASE_LABEL = BASE_URL || (typeof window !== 'undefined' ? `${window.location.origin} (same origin)` : 'same origin');
 
-// Set by the auth provider: returns a fresh Firebase ID token (or null when
+// Set by the auth provider: returns a fresh Supabase access token (or null when
 // sign-in is off), and is told when the backend rejects the session.
 let tokenProvider = async () => null;
 let onUnauthorized = () => {};

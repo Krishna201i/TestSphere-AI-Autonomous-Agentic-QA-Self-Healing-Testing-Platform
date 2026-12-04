@@ -37,8 +37,8 @@ flowchart LR
 
   Engine["Execution engine<br/>Playwright: Chromium, Firefox, WebKit<br/>backend/engine/"]
   Ingest["Codebase ingestion<br/>backend/ingestion/"]
-  DB[("Firestore<br/>or local JSON")]
-  Art[("Artifacts<br/>disk / S3 / GCS")]
+  DB[("Supabase PostgreSQL<br/>or local JSON")]
+  Art[("Artifacts<br/>disk / Supabase Storage")]
   Site(("Your web app"))
 
   UI --> API
@@ -109,7 +109,7 @@ every action it proposes is checked in code, so a page cannot steer an agent
 
 A React dashboard (dashboard, projects, test runs, AI agents, Test Studio, security, self-healing, reports,
 integrations, schedules, audit log, settings) with WCAG 2.1 AA in light and dark themes and a phone layout;
-Firebase sign-in with per-user data isolation; GitHub, GitLab, Bitbucket and Slack integrations; an MCP server for
+Supabase sign-in with per-user data isolation; GitHub, GitLab, Bitbucket and Slack integrations; an MCP server for
 coding agents; deployed on AWS EC2 with pull-based continuous deployment and automatic rollback.
 
 ## Measured results

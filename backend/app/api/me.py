@@ -2,7 +2,7 @@
 TestSphere-AI — Current user profile.
 
 ``GET /me`` returns the signed-in user's profile (created on first sign-in
-from the Firebase token) plus activity counts; ``PUT /me`` edits it;
+from the sign-in token) plus activity counts; ``PUT /me`` edits it;
 ``DELETE /me`` erases the account and everything it owns (right to erasure,
 DPDP Act 2023 s.12 / GDPR art.17).
 """
@@ -24,7 +24,6 @@ from app.auth import (
     remember_display_name,
     scope,
 )
-from app.config import settings
 from app.database.session import get_db
 from app.database.store import Record, Store, now_iso
 from app.models import (
@@ -153,7 +152,7 @@ def _require_account(user: User) -> None:
 @router.get("/tokens")
 def list_api_tokens(db: Store = Depends(get_db), user: User = Depends(get_current_user)) -> list[dict[str, Any]]:
     _require_account(user)
-    # At most MAX_API_TOKENS rows: sorted here, so Firestore needs no composite index
+    # At most MAX_API_TOKENS rows: sorted here
     return [_token_view(r) for r in sorted(db.find(API_TOKENS, owner_uid=user.uid), key=lambda r: r["id"])]
 
 
@@ -179,19 +178,13 @@ def revoke_api_token(token_id: int, db: Store = Depends(get_db), user: User = De
 
 
 def _delete_sign_in_account(uid: str) -> bool:
-    """Remove the Firebase Authentication user; False if that failed."""
+    """Remove the Supabase Auth user; False if that failed."""
     try:
-        from firebase_admin import auth
+        from app.supabase_admin import delete_auth_user
 
-        from app.database.store import firebase_app
-
-        auth.delete_user(uid, app=firebase_app(settings.FIREBASE_CREDENTIALS or None,
-                                               settings.FIREBASE_PROJECT_ID or None))
-        return True
+        return delete_auth_user(uid)
     except Exception as exc:  # noqa: BLE001 - the data is gone either way; report what remains
-        if type(exc).__name__ == "UserNotFoundError":
-            return True
-        logger.exception("Could not delete Firebase user %s: %s", uid, exc)
+        logger.exception("Could not delete Supabase user %s: %s", uid, exc)
         return False
 
 

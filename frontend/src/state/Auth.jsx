@@ -1,38 +1,21 @@
 /**
- * Sign-in state for the dashboard (Firebase Authentication).
+ * Sign-in state for the dashboard (Supabase Auth).
  *
  * The backend says whether sign-in is required and hands over the public
- * Firebase web config via /api/system, so the same build works against a
- * local backend (sign-in off, single local user) and production.
+ * Supabase config (project URL and publishable key) via /api/system, so the
+ * same build works against a local backend (sign-in off, single local user)
+ * and production.
  *
- * status: loading | offline | misconfigured | signedOut | signedIn
+ * Google and GitHub sign-in are full-page redirects (PKCE): the page leaves
+ * for the provider and comes back with a code the client exchanges for a
+ * session.  What the dashboard was doing before it left (the page it was on,
+ * a GitHub connection in progress) is kept in sessionStorage meanwhile.
+ *
+ * status: loading | offline | misconfigured | signedOut | recovery | signedIn
+ *   recovery: back from a password-reset email, choosing a new password
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { initializeApp, getApps } from 'firebase/app';
-import {
-  GithubAuthProvider,
-  GoogleAuthProvider,
-  OAuthProvider,
-  RecaptchaVerifier,
-  browserLocalPersistence,
-  browserSessionPersistence,
-  createUserWithEmailAndPassword,
-  getAuth,
-  getRedirectResult,
-  linkWithCredential,
-  linkWithPopup,
-  onAuthStateChanged,
-  reauthenticateWithPopup,
-  sendPasswordResetEmail,
-  setPersistence,
-  signInAnonymously,
-  signInWithEmailAndPassword,
-  signInWithPhoneNumber,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut as firebaseSignOut,
-  updateProfile,
-} from 'firebase/auth';
+import { createClient } from '@supabase/supabase-js';
 import { API_BASE_LABEL, configureAuth, getMe, getSystem, probeHealth, recordLogin } from '../services/api';
 import { clearSavedWorkspaces } from './Workspace';
 
@@ -40,108 +23,141 @@ const AuthContext = createContext(null);
 
 const LOCAL_USER = { uid: 'local-dev', email: null, name: 'Local developer', photo: null, provider: 'local' };
 
-const FIREBASE_ERRORS = {
-  'auth/invalid-credential': 'Wrong email or password.',
-  'auth/invalid-login-credentials': 'Wrong email or password.',
-  'auth/wrong-password': 'Wrong email or password.',
-  'auth/user-not-found': 'No account with this email. Create one instead.',
-  'auth/email-already-in-use': 'An account with this email already exists. Sign in instead.',
-  'auth/weak-password': 'Use a password of at least 6 characters.',
-  'auth/invalid-email': 'That email address is not valid.',
-  'auth/missing-password': 'Enter your password.',
-  'auth/popup-closed-by-user': 'The sign-in window was closed before finishing.',
-  'auth/cancelled-popup-request': 'The sign-in window was closed before finishing.',
-  'auth/popup-blocked': 'The browser blocked the sign-in window. Allow pop-ups for this site and try again.',
-  'auth/operation-not-supported-in-this-environment':
-    'This browser cannot open the sign-in window here (e.g. an in-app browser). Open the site in Chrome, Safari or Firefox, or sign in with email.',
-  'auth/web-storage-unsupported':
-    'This browser blocks the storage sign-in needs (private mode or blocked site data). Allow site data, or sign in with email.',
-  'auth/account-exists-with-different-credential':
-    'This email already has a TestSphere account. Sign in once the way you first did (Google or email) and '
-    + 'GitHub will be linked to it, so either works from then on.',
-  'auth/credential-already-in-use':
-    'This GitHub login already belongs to a separate TestSphere account (made by signing in with GitHub before). '
-    + 'To merge them: sign in with GitHub, delete that account in Profile, then sign in with Google and connect GitHub.',
-  'auth/invalid-phone-number': 'Enter the phone number with its country code, e.g. +91 98765 43210.',
-  'auth/missing-phone-number': 'Enter your phone number.',
-  'auth/invalid-verification-code': 'That code is not right. Check the SMS and try again.',
-  'auth/code-expired': 'The code expired. Send a new one.',
-  'auth/quota-exceeded': 'The SMS limit for this project is reached. Try again later or sign in another way.',
-  'auth/captcha-check-failed': 'The robot check failed. Reload the page and try again.',
-  'auth/admin-restricted-operation': 'This sign-in method is turned off for this project.',
-  'auth/user-mismatch': 'That is a different GitHub account from the one linked here. Pick the linked account in the GitHub window.',
-  'auth/too-many-requests': 'Too many attempts. Wait a minute, or reset your password.',
-  'auth/network-request-failed': 'Cannot reach Firebase. Check your internet connection.',
-  'auth/operation-not-allowed':
-    'This sign-in method is turned off. Enable it in Firebase console → Authentication → Sign-in method.',
-  'auth/configuration-not-found':
-    'Authentication is not set up for this Firebase project. Open Firebase console → Authentication → Get started.',
-  'auth/unauthorized-domain': () =>
-    `This site's domain (${window.location.hostname}) is not authorized for sign-in. Add it in Firebase console → `
-    + 'Authentication → Settings → Authorized domains. Vercel preview links change on every deploy, so use your '
-    + 'production domain.',
-  'auth/invalid-api-key': 'The server\'s FIREBASE_WEB_API_KEY is wrong. Copy it from Firebase console → Project settings.',
-  'auth/api-key-not-valid.-please-pass-a-valid-api-key.':
-    'The server\'s FIREBASE_WEB_API_KEY is wrong. Copy it from Firebase console → Project settings.',
+// sessionStorage keys that survive the round trip to Google / GitHub
+const RETURN_HASH = 'testsphere.auth.returnHash';
+const LOGIN_PENDING = 'testsphere.auth.loginPending';
+const GITHUB_CONNECT = 'testsphere.auth.githubConnect';
+// localStorage: "Keep me signed in" (absent = yes)
+const REMEMBER = 'testsphere.auth.remember';
+
+const AUTH_ERRORS = {
+  invalid_credentials: 'Wrong email or password.',
+  email_not_confirmed: 'Confirm your email first: open the link we sent you, then sign in.',
+  user_already_exists: 'An account with this email already exists. Sign in instead.',
+  email_exists: 'An account with this email already exists. Sign in instead.',
+  same_password: 'Choose a password different from your current one.',
+  email_address_invalid: 'That email address is not valid.',
+  validation_failed: 'Check the email and password and try again.',
+  over_email_send_rate_limit: 'Too many emails sent. Wait a few minutes and try again.',
+  over_request_rate_limit: 'Too many attempts. Wait a minute and try again.',
+  provider_disabled: 'This sign-in method is turned off. Enable it in Supabase → Authentication → Sign In / Providers.',
+  signup_disabled: 'New accounts are not accepted on this server.',
+  manual_linking_disabled:
+    'Connecting GitHub to an account needs "Allow manual linking" (Supabase → Authentication → Sign In / Providers). '
+    + 'Until then, paste a GitHub token below.',
+  identity_already_exists:
+    'This GitHub login already belongs to another TestSphere account. Sign in with GitHub to use that account, '
+    + 'or paste a GitHub token below instead.',
+  session_expired: 'Your session expired. Sign in again.',
+  refresh_token_not_found: 'Your session expired. Sign in again.',
+  bad_oauth_state: 'The sign-in window was opened twice or took too long. Try again.',
+  flow_state_expired: 'The sign-in took too long. Try again.',
+  flow_state_not_found: 'The sign-in was started in another browser or tab. Try again here.',
 };
 
-// Popup sign-in cannot work here; fall back to a full-page redirect
-const NEEDS_REDIRECT = ['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/web-storage-unsupported'];
-
 export function authMessage(err) {
-  const known = FIREBASE_ERRORS[err?.code];
-  if (typeof known === 'function') return known();
-  return known || err?.message?.replace(/^Firebase: /, '') || 'Sign-in failed.';
+  const known = AUTH_ERRORS[err?.code];
+  if (known) return known;
+  if (err?.name === 'AuthRetryableFetchError' || /failed to fetch|network/i.test(err?.message || '')) {
+    return 'Cannot reach the sign-in service. Check your internet connection.';
+  }
+  return err?.message || 'Sign-in failed.';
 }
 
 function toUser(u) {
+  const meta = u.user_metadata || {};
   return {
-    uid: u.uid,
-    email: u.email,
-    // Phone and guest accounts have no name or email: show something readable
-    name: u.displayName || (u.email ? null : u.phoneNumber || (u.isAnonymous ? 'Guest' : null)),
-    photo: u.photoURL,
-    provider: u.isAnonymous ? 'anonymous' : u.providerData?.[0]?.providerId || 'password',
+    uid: u.id,
+    email: u.email || null,
+    name: meta.full_name || meta.name || meta.user_name || null,
+    photo: meta.avatar_url || meta.picture || null,
+    provider: u.app_metadata?.provider || 'email',
+    providers: u.app_metadata?.providers || [],
   };
+}
+
+/** Sessions in localStorage ("Keep me signed in") or only for this browser session. */
+const sessionStore = {
+  remember: () => window.localStorage.getItem(REMEMBER) !== '0',
+  getItem(key) {
+    return window.localStorage.getItem(key) ?? window.sessionStorage.getItem(key);
+  },
+  setItem(key, value) {
+    const [keep, drop] = sessionStore.remember()
+      ? [window.localStorage, window.sessionStorage] : [window.sessionStorage, window.localStorage];
+    keep.setItem(key, value);
+    drop.removeItem(key);
+  },
+  removeItem(key) {
+    window.localStorage.removeItem(key);
+    window.sessionStorage.removeItem(key);
+  },
+};
+
+/** Where Supabase sends the browser back to: this page, without query or hash. */
+function returnUrl() {
+  return `${window.location.origin}${window.location.pathname}`;
+}
+
+/** Drop what the sign-in redirect left in the address bar (code, error). */
+function cleanUrl() {
+  const url = new URL(window.location.href);
+  const keys = ['code', 'error', 'error_code', 'error_description', 'state'];
+  if (!keys.some((k) => url.searchParams.has(k))) return null;
+  const error = url.searchParams.get('error_description') || url.searchParams.get('error');
+  const code = url.searchParams.get('error_code');
+  keys.forEach((k) => url.searchParams.delete(k));
+  window.history.replaceState(window.history.state, '', url.toString());
+  return error ? { code, message: error.replace(/\+/g, ' ') } : null;
+}
+
+// The project's address as the backend reports it, reduced to its origin: only
+// https (or http on this machine, for a local Supabase) is accepted
+export function supabaseOrigin(value) {
+  let parsed;
+  try {
+    parsed = new URL(String(value));
+  } catch {
+    throw new Error('The sign-in configuration has an invalid Supabase URL.');
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if (parsed.username || parsed.password || !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && local))) {
+    throw new Error('The sign-in configuration has an invalid Supabase URL.');
+  }
+  return parsed.origin;
+}
+
+const clients = new Map();
+export function supabaseClient(url, key) {
+  const origin = supabaseOrigin(url);
+  const id = `${origin}|${key}`;
+  if (!clients.has(id)) {
+    clients.set(id, createClient(origin, key, {
+      auth: {
+        flowType: 'pkce',
+        detectSessionInUrl: true,
+        persistSession: true,
+        autoRefreshToken: true,
+        storage: sessionStore,
+        storageKey: 'testsphere-auth',
+      },
+    }));
+  }
+  return clients.get(id);
 }
 
 export function AuthProvider({ children }) {
   const [state, setState] = useState({ status: 'loading', mode: null, user: null, error: null });
   // Why the last session ended (shown on the login page instead of a silent bounce)
   const [notice, setNotice] = useState(null);
-  const authRef = useRef(null);
-  const systemRef = useRef(null);
-  // A GitHub sign-in refused because the email already has an account (one
-  // account per email): linked to that account once the user signs in to it
-  const pendingGitHubRef = useRef(null);
-  // True while such a GitHub sign-in waits for the existing account's sign-in
-  const [linkNeeded, setLinkNeeded] = useState(false);
-  // What happened to that link, shown in the dashboard after signing in
+  // What happened to a GitHub connection, shown in the dashboard after signing in
   const [accountNotice, setAccountNotice] = useState(null);
-  const phoneRef = useRef(null); // the SMS confirmation in progress
-
-  const rememberPendingGitHub = useCallback((err) => {
-    if (err?.code !== 'auth/account-exists-with-different-credential') return;
-    pendingGitHubRef.current = GithubAuthProvider.credentialFromError(err);
-    setLinkNeeded(Boolean(pendingGitHubRef.current));
-  }, []);
-
-  const linkPendingGitHub = useCallback(async () => {
-    const pending = pendingGitHubRef.current;
-    const user = authRef.current?.currentUser;
-    if (!pending || !user) return;
-    pendingGitHubRef.current = null;
-    setLinkNeeded(false);
-    try {
-      await linkWithCredential(user, pending);
-      setAccountNotice({ ok: true, text: 'GitHub is now linked: you can sign in with Google or GitHub.' });
-    } catch (err) {
-      // Signing in itself worked; say why GitHub is not linked instead of hiding it
-      if (err?.code !== 'auth/provider-already-linked') {
-        setAccountNotice({ ok: false, text: `GitHub could not be linked to this account. ${authMessage(err)}` });
-      }
-    }
-  }, []);
+  // A GitHub token with repository access, back from GitHub (Integrations connects it)
+  const [githubGrant, setGithubGrant] = useState(null);
+  const clientRef = useRef(null);
+  const systemRef = useRef(null);
+  const recoveringRef = useRef(false);
+  const unsubscribeRef = useRef(null);
 
   const start = useCallback(async () => {
     setState({ status: 'loading', mode: null, user: null, error: null });
@@ -159,103 +175,137 @@ export function AuthProvider({ children }) {
       setState({ status: 'signedIn', mode: 'local', user: LOCAL_USER, error: null });
       return;
     }
-    if (!auth.firebase?.apiKey || !auth.firebase?.projectId) {
+    if (!auth.supabase?.url || !auth.supabase?.publishableKey) {
       setState({
-        status: 'misconfigured', mode: 'firebase', user: null,
-        error: 'This server requires sign-in, but its Firebase web config is incomplete. Set FIREBASE_WEB_API_KEY '
-          + '(Firebase console → Project settings → General → Your apps → Web app) on the backend and restart it.',
+        status: 'misconfigured', mode: 'supabase', user: null,
+        error: 'This server requires sign-in, but its Supabase settings are incomplete. Set SUPABASE_URL and '
+          + 'SUPABASE_PUBLISHABLE_KEY (Supabase → Project settings → API keys) on the backend and restart it.',
       });
       return;
     }
-    const app = getApps()[0] || initializeApp(auth.firebase);
-    const fbAuth = getAuth(app);
-    authRef.current = fbAuth;
+    let client;
+    try {
+      client = supabaseClient(auth.supabase.url, auth.supabase.publishableKey);
+    } catch (err) {
+      setState({
+        status: 'misconfigured', mode: 'supabase', user: null,
+        error: `${err.message} Set SUPABASE_URL on the backend to https://<project-ref>.supabase.co and restart it.`,
+      });
+      return;
+    }
+    clientRef.current = client;
     configureAuth({
-      getToken: async () => (fbAuth.currentUser ? fbAuth.currentUser.getIdToken() : null),
+      getToken: async () => (await client.auth.getSession()).data.session?.access_token ?? null,
       unauthorized: (detail) => {
-        setNotice(`Firebase signed you in, but the backend rejected the session: ${detail}`);
-        firebaseSignOut(fbAuth);
+        setNotice(`You were signed in, but the backend rejected the session: ${detail}`);
+        client.auth.signOut({ scope: 'local' });
       },
     });
-    getRedirectResult(fbAuth).then((res) => { if (res) recordLogin().catch(() => {}); })
-      .catch((err) => {
-        rememberPendingGitHub(err);
-        setNotice(authMessage(err));
-      });
-    onAuthStateChanged(fbAuth, (u) => {
-      setState({ status: u ? 'signedIn' : 'signedOut', mode: 'firebase', user: u ? toUser(u) : null, error: null });
-    });
-  }, [rememberPendingGitHub]);
 
-  useEffect(() => { start(); }, [start]);
+    unsubscribeRef.current?.();
+    // Never await other auth calls inside this callback: supabase-js holds a lock while it runs
+    const { data } = client.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') recoveringRef.current = true;
+      if (!session) recoveringRef.current = false;
+
+      if (event === 'INITIAL_SESSION') {
+        const returned = cleanUrl();
+        const hash = window.sessionStorage.getItem(RETURN_HASH);
+        window.sessionStorage.removeItem(RETURN_HASH);
+        if (hash && session) window.location.hash = hash;
+        if (returned) {
+          const connecting = window.sessionStorage.getItem(GITHUB_CONNECT);
+          window.sessionStorage.removeItem(GITHUB_CONNECT);
+          window.sessionStorage.removeItem(LOGIN_PENDING);
+          const text = authMessage(returned);
+          if (connecting && session) setAccountNotice({ ok: false, text: `GitHub could not be connected. ${text}` });
+          else setNotice(text);
+        }
+      }
+      if (session?.provider_token && window.sessionStorage.getItem(GITHUB_CONNECT)) {
+        window.sessionStorage.removeItem(GITHUB_CONNECT);
+        setGithubGrant(session.provider_token);
+      }
+      if (session && window.sessionStorage.getItem(LOGIN_PENDING)) {
+        window.sessionStorage.removeItem(LOGIN_PENDING);
+        setTimeout(() => recordLogin().catch(() => {}), 0);
+      }
+
+      const status = !session ? 'signedOut' : recoveringRef.current ? 'recovery' : 'signedIn';
+      setState({ status, mode: 'supabase', user: session ? toUser(session.user) : null, error: null });
+    });
+    unsubscribeRef.current = () => data.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    start();
+    return () => unsubscribeRef.current?.();
+  }, [start]);
+
+  const client = () => {
+    if (!clientRef.current) throw new Error('Sign-in is not ready yet.');
+    return clientRef.current;
+  };
+  const check = ({ error, data }) => {
+    if (error) throw error;
+    return data;
+  };
 
   /** "Remember me": stay signed in across browser restarts, or only until the browser closes. */
   const signIn = useCallback(async (email, password, remember = true) => {
-    await setPersistence(authRef.current, remember ? browserLocalPersistence : browserSessionPersistence);
-    await signInWithEmailAndPassword(authRef.current, email.trim(), password);
-    await linkPendingGitHub();
-    recordLogin().catch(() => {});
-  }, [linkPendingGitHub]);
-
-  const signUp = useCallback(async (name, email, password) => {
-    const cred = await createUserWithEmailAndPassword(authRef.current, email.trim(), password);
-    if (name.trim()) {
-      await updateProfile(cred.user, { displayName: name.trim() });
-      await cred.user.getIdToken(true); // so the token carries the name
-      setState((s) => ({ ...s, user: toUser(cred.user) }));
-    }
+    window.localStorage.setItem(REMEMBER, remember ? '1' : '0');
+    check(await client().auth.signInWithPassword({ email: email.trim(), password }));
     recordLogin().catch(() => {});
   }, []);
 
-  const signInWithProvider = useCallback(async (makeProvider) => {
-    try {
-      await signInWithPopup(authRef.current, makeProvider());
-    } catch (err) {
-      rememberPendingGitHub(err);
-      if (!NEEDS_REDIRECT.includes(err?.code)) throw err;
-      // A redirect only comes back signed in when Firebase's auth domain is this
-      // site's own (browsers partition the storage it needs across domains);
-      // elsewhere it would silently return to the login page, so say what to do
-      if (systemRef.current?.auth?.firebase?.authDomain !== window.location.host) throw err;
-      await signInWithRedirect(authRef.current, makeProvider());
-      return;
-    }
-    await linkPendingGitHub();
+  /** Returns { confirmEmail: true } when the account still has to be confirmed from the email. */
+  const signUp = useCallback(async (name, email, password) => {
+    window.localStorage.setItem(REMEMBER, '1');
+    const data = check(await client().auth.signUp({
+      email: email.trim(),
+      password,
+      options: { data: name.trim() ? { full_name: name.trim() } : {}, emailRedirectTo: returnUrl() },
+    }));
+    if (!data.session) return { confirmEmail: true };
     recordLogin().catch(() => {});
-  }, [rememberPendingGitHub, linkPendingGitHub]);
-  const signInWithGoogle = useCallback(() => signInWithProvider(() => new GoogleAuthProvider()), [signInWithProvider]);
+    return { confirmEmail: false };
+  }, []);
+
+  const signInWithProvider = useCallback(async (provider) => {
+    window.localStorage.setItem(REMEMBER, '1');
+    window.sessionStorage.setItem(LOGIN_PENDING, '1');
+    const result = await client().auth.signInWithOAuth({ provider, options: { redirectTo: returnUrl() } });
+    if (result.error) {
+      window.sessionStorage.removeItem(LOGIN_PENDING);
+      throw result.error;
+    }
+    // The browser is on its way to the provider
+  }, []);
+  const signInWithGoogle = useCallback(() => signInWithProvider('google'), [signInWithProvider]);
   // Identity only: repository access is asked for separately (githubRepoToken)
-  const signInWithGitHub = useCallback(() => signInWithProvider(() => new GithubAuthProvider()), [signInWithProvider]);
-  // Microsoft accounts (work, school and personal), once enabled in the Firebase console
-  const signInWithMicrosoft = useCallback(() => signInWithProvider(() => {
-    const provider = new OAuthProvider('microsoft.com');
-    provider.setCustomParameters({ prompt: 'select_account' });
-    return provider;
-  }), [signInWithProvider]);
+  const signInWithGitHub = useCallback(() => signInWithProvider('github'), [signInWithProvider]);
 
   /**
-   * A GitHub token with repository access, from a GitHub window: links GitHub to
-   * this account, or re-confirms it when the account already signs in with GitHub.
-   * Null when sign-in is off (local mode: paste a token instead).
+   * Leave for GitHub to grant repository access: links GitHub to this account,
+   * or re-confirms it when the account already signs in with GitHub.  The token
+   * arrives after the redirect back, as `githubGrant`.  Null when sign-in is off
+   * (local mode: paste a token instead).
    */
   const githubRepoToken = useCallback(async () => {
-    const user = authRef.current?.currentUser;
-    if (!user) return null;
-    const provider = new GithubAuthProvider();
-    provider.addScope('repo');
-    const linked = user.providerData.some((p) => p.providerId === 'github.com');
-    try {
-      const result = linked ? await reauthenticateWithPopup(user, provider) : await linkWithPopup(user, provider);
-      return GithubAuthProvider.credentialFromResult(result)?.accessToken || null;
-    } catch (err) {
-      // The GitHub login already belongs to another TestSphere account (e.g. one
-      // made by signing in with GitHub before): it can't be linked, but GitHub
-      // still granted repository access, which is all connecting needs
-      const token = err?.code === 'auth/credential-already-in-use'
-        ? GithubAuthProvider.credentialFromError(err)?.accessToken : null;
-      if (token) return token;
-      throw err;
+    const auth = clientRef.current?.auth;
+    const session = auth && (await auth.getSession()).data.session;
+    if (!session) return null;
+    const linked = (session.user.identities || []).some((i) => i.provider === 'github');
+    window.sessionStorage.setItem(GITHUB_CONNECT, '1');
+    window.sessionStorage.setItem(RETURN_HASH, window.location.hash);
+    const options = { provider: 'github', options: { scopes: 'repo', redirectTo: returnUrl() } };
+    const result = linked ? await auth.signInWithOAuth(options) : await auth.linkIdentity(options);
+    if (result.error) {
+      window.sessionStorage.removeItem(GITHUB_CONNECT);
+      window.sessionStorage.removeItem(RETURN_HASH);
+      throw result.error;
     }
+    return new Promise(() => {}); // the page is leaving for GitHub
   }, []);
 
   /** Everything needed to tell why sign-in fails, checked live. */
@@ -263,7 +313,7 @@ export function AuthProvider({ children }) {
     const health = await probeHealth();
     const auth = systemRef.current?.auth;
     let session = 'not signed in';
-    if (authRef.current?.currentUser) {
+    if ((await clientRef.current?.auth.getSession())?.data.session) {
       try {
         await getMe();
         session = 'accepted by the backend';
@@ -276,51 +326,37 @@ export function AuthProvider({ children }) {
       ['Backend', `${API_BASE_LABEL} — ${health.ok ? `reachable (${health.ms} ms)` : 'unreachable'}`],
       ['Database', health.ok ? (health.db === 'ok' ? 'connected' : health.dbError || health.db) : '—'],
       ['Sign-in required', auth ? String(auth.required) : 'unknown'],
-      ['Firebase project', auth?.firebase?.projectId || '—'],
-      ['Web API key on server', auth?.firebase?.apiKey ? 'set' : 'missing'],
+      ['Supabase project', auth?.supabase?.url || '—'],
+      ['Publishable key on server', auth?.supabase?.publishableKey ? 'set' : 'missing'],
       ['Current session', session],
     ];
   }, []);
 
-  const resetPassword = useCallback((email) => sendPasswordResetEmail(authRef.current, email.trim()), []);
-
-  /** A guest account: no email or password; its data stays with this browser's session. */
-  const signInAsGuest = useCallback(async () => {
-    await signInAnonymously(authRef.current);
-    recordLogin().catch(() => {});
+  const resetPassword = useCallback(async (email) => {
+    check(await client().auth.resetPasswordForEmail(email.trim(), { redirectTo: returnUrl() }));
   }, []);
 
-  /** Text an SMS code to *phone* (with country code); the invisible robot check sits on *buttonId*. */
-  const sendPhoneCode = useCallback(async (phone, buttonId) => {
-    const verifier = new RecaptchaVerifier(authRef.current, buttonId, { size: 'invisible' });
-    try {
-      phoneRef.current = await signInWithPhoneNumber(authRef.current, phone.replace(/[\s()-]/g, ''), verifier);
-    } catch (err) {
-      verifier.clear();
-      throw err;
-    }
+  /** The new password chosen after a reset link (status "recovery"). */
+  const updatePassword = useCallback(async (password) => {
+    const data = check(await client().auth.updateUser({ password }));
+    recoveringRef.current = false;
+    setState({ status: 'signedIn', mode: 'supabase', user: toUser(data.user), error: null });
   }, []);
-
-  const confirmPhoneCode = useCallback(async (code) => {
-    if (!phoneRef.current) throw Object.assign(new Error('Send a code first.'), { code: 'auth/code-expired' });
-    await phoneRef.current.confirm(code.trim());
-    phoneRef.current = null;
-    await linkPendingGitHub();
-    recordLogin().catch(() => {});
-  }, [linkPendingGitHub]);
 
   const signOut = useCallback(async () => {
     clearSavedWorkspaces(); // the next person on this browser starts clean
-    if (authRef.current) await firebaseSignOut(authRef.current);
+    recoveringRef.current = false;
+    if (clientRef.current) await clientRef.current.auth.signOut({ scope: 'local' });
   }, []);
 
   const value = useMemo(() => ({
-    ...state, notice, clearNotice: () => setNotice(null), diagnose, linkNeeded,
+    ...state, notice, clearNotice: () => setNotice(null), diagnose,
     accountNotice, clearAccountNotice: () => setAccountNotice(null),
-    retry: start, signIn, signUp, signInWithGoogle, signInWithGitHub, signInWithMicrosoft, githubRepoToken, resetPassword, signOut,
-    signInAsGuest, sendPhoneCode, confirmPhoneCode,
-  }), [state, notice, diagnose, linkNeeded, accountNotice, start, signIn, signUp, signInWithGoogle, signInWithGitHub, signInWithMicrosoft,
-    githubRepoToken, resetPassword, signOut, signInAsGuest, sendPhoneCode, confirmPhoneCode]);
+    githubGrant, clearGithubGrant: () => setGithubGrant(null),
+    retry: start, signIn, signUp, signInWithGoogle, signInWithGitHub, githubRepoToken, resetPassword,
+    updatePassword, signOut,
+  }), [state, notice, diagnose, accountNotice, githubGrant, start, signIn, signUp, signInWithGoogle, signInWithGitHub,
+    githubRepoToken, resetPassword, updatePassword, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

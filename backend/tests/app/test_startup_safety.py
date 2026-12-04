@@ -12,7 +12,7 @@ HOSTING = ("RENDER", "DYNO", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME", "K_SERVICE",
 @pytest.fixture
 def env(monkeypatch):
     for name in (*HOSTING, "APP_ENV", "AUTH_REQUIRED", "CORS_ORIGINS",
-                 "FIREBASE_CREDENTIALS", "GOOGLE_APPLICATION_CREDENTIALS"):
+                 "SUPABASE_URL", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
@@ -42,7 +42,7 @@ def test_explicit_opt_out_or_credentials_are_allowed(env):
     assert config.startup_safety_problem() is None
 
     env.delenv("AUTH_REQUIRED")
-    env.setenv("FIREBASE_CREDENTIALS", "{}")
+    env.setenv("SUPABASE_URL", "https://ref.supabase.co")
     fresh_settings(env)
     assert config.startup_safety_problem() is None
 

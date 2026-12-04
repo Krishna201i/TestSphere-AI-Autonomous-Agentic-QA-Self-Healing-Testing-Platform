@@ -5,7 +5,7 @@ All persistence goes through ``Store``: named collections of JSON-like
 documents with integer ids, equality filters and simple ordering.  Three
 backends implement it:
 
-- ``FirestoreStore`` — Google Cloud Firestore (production), via firebase-admin.
+- ``PostgresStore``  — PostgreSQL (production: Supabase), via psycopg.
 - ``LocalStore``     — a JSON file on disk, for offline local development.
 - ``MemoryStore``    — in-process dicts, for tests.
 
@@ -13,7 +13,7 @@ Documents are returned as ``Record`` (a dict with attribute access).
 Timestamps are stored as ISO 8601 UTC strings, which sort correctly and
 serialize the same way on every backend.
 
-Backend failures (unreachable, bad credentials, missing database) raise
+Backend failures (unreachable, bad credentials, missing tables) raise
 ``StoreUnavailableError`` with a human-readable message; the API turns that
 into a 503.
 """
@@ -24,7 +24,6 @@ import copy
 import json
 import logging
 import os
-import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
@@ -263,292 +262,285 @@ def _as_int(doc_id: Any) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Firestore backend
+# PostgreSQL backend (Supabase)
 # ---------------------------------------------------------------------------
 
+# The document store's schema: the same text as schema.sql, which is what you apply
+# by hand (a test keeps the two identical).  Kept in the code so ensure_schema()
+# only ever runs fixed SQL.
+SCHEMA = """-- TestSphere-AI — PostgreSQL schema for the document store (app/database/store.py: PostgresStore).
+--
+-- Every collection (projects, test_executions, users, ...) lives in one table:
+-- a row per document, keyed by (collection, id), the document itself as JSONB.
+-- Ids are integers counted per collection (document_counters), so the ids the
+-- dashboard shows and links to never change, Firestore's included.
+--
+-- Idempotent: safe to run again.  Applied to Supabase as the migration
+-- "testsphere_document_store".  PostgresStore.ensure_schema() runs the same SQL
+-- from store.py (SCHEMA; tests/app/test_store.py keeps the two identical).
+--
+-- Only the backend reads and writes these tables, connecting as the database
+-- owner (DATABASE_URL).  Row level security is on with no policies, and the
+-- Supabase API roles get no privileges, so the public (publishable) key the
+-- dashboard holds can never reach them through the Data API.
 
-def describe_firestore_error(exc: BaseException) -> str:
-    """Readable cause + fix for Firestore / credential failures."""
+create table if not exists public.documents (
+    collection text   not null,
+    id         bigint not null,
+    doc        jsonb  not null,
+    primary key (collection, id)
+);
+
+-- Equality filters (find / count) are JSONB containment: doc @> '{"owner_uid": "..."}'
+create index if not exists documents_doc_idx on public.documents using gin (doc jsonb_path_ops);
+-- Nearly every query is limited to one account
+create index if not exists documents_owner_idx on public.documents (collection, (doc ->> 'owner_uid'));
+
+create table if not exists public.document_counters (
+    collection text   primary key,
+    last_id    bigint not null default 0
+);
+
+alter table public.documents enable row level security;
+alter table public.document_counters enable row level security;
+
+do $$
+declare
+    api_role text;
+begin
+    foreach api_role in array array['anon', 'authenticated'] loop
+        if exists (select 1 from pg_roles where rolname = api_role) then
+            execute format('revoke all on public.documents, public.document_counters from %I', api_role);
+        end if;
+    end loop;
+end
+$$;
+"""
+
+
+def describe_postgres_error(exc: BaseException) -> str:
+    """Readable cause + fix for PostgreSQL / Supabase connection failures (never the URL itself)."""
     text = f"{type(exc).__name__}: {exc}"
     lower = text.lower()
-    # 429 as a whole word: project numbers in other errors can contain those digits.  A bare "quota"
-    # is not enough: user ADC fails with a 403 saying the API "requires a quota project"
-    if (re.search(r"\b429\b", lower) or "resourceexhausted" in lower or "resource_exhausted" in lower
-            or "quota exceeded" in lower):
-        return ("Firestore's daily quota for this project is used up (the free Spark plan allows 50,000 reads a day). "
-                "It resets at midnight Pacific time; to keep working now, upgrade the Firebase project to the "
-                "Blaze plan. The credentials are fine.")
-    if "defaultcredentialserror" in lower or "could not automatically determine credentials" in lower:
-        return ("No Firebase credentials. Set FIREBASE_CREDENTIALS to the service-account JSON "
-                "(Firebase console → Project settings → Service accounts → Generate new private key).")
-    if ("jsondecodeerror" in lower or "not in the expected format" in lower or "certificate credential" in lower
-            or ("invalid" in lower and ("certificate" in lower or "service account" in lower or "private key" in lower))):
-        return "FIREBASE_CREDENTIALS is not a valid service-account JSON. Paste the whole downloaded key file."
-    if "filenotfounderror" in lower or "no such file" in lower:
-        return ("FIREBASE_CREDENTIALS points to a file that does not exist. Set it to the key file's path, "
-                "or paste the file's JSON contents directly.")
-    if "database (default) does not exist" in lower or ("notfound" in lower and "database" in lower):
-        return "Firestore is not enabled for this Firebase project. Open Firebase console → Firestore Database → Create database."
-    if "has not been used" in lower or "is disabled" in lower:
-        return "The Cloud Firestore API is disabled for this project. Enable it in Google Cloud console, wait a minute, then retry."
-    if "permissiondenied" in lower or "insufficient permissions" in lower or "403" in lower:
-        return "The service account lacks Firestore access. Use a key from Firebase → Service accounts (it has the right role)."
-    if "unauthenticated" in lower or "invalid_grant" in lower:
-        return "Firebase rejected the credentials (revoked or expired key). Generate a new private key."
-    if "deadline" in lower or "unavailable" in lower or "timeout" in lower:
-        return "Firestore did not respond in time. Check the server's internet connection."
-    return "The backend could not use Firestore (check FIREBASE_CREDENTIALS and that Firestore is enabled)."
+    if "password authentication failed" in lower:
+        return ("The database rejected the password in DATABASE_URL. Copy the connection string again from "
+                "Supabase → Connect (or reset the database password under Project settings → Database).")
+    if "tenant or user not found" in lower:
+        return ("The Supabase pooler does not know this user. In DATABASE_URL the user must be "
+                "postgres.<project-ref>, exactly as Supabase → Connect shows it.")
+    if "network is unreachable" in lower or "cannot assign requested address" in lower:
+        return ("The database host is not reachable over IPv4. Use the Session pooler connection string "
+                "(Supabase → Connect → Session pooler): the direct db.<ref>.supabase.co address is IPv6-only.")
+    if ("could not translate host name" in lower or "name or service not known" in lower
+            or "nodename nor servname" in lower or "getaddrinfo failed" in lower):
+        return "DATABASE_URL names a host that does not exist. Copy the connection string again from Supabase → Connect."
+    if "maxclientsinsessionmode" in lower or "too many connections" in lower or "remaining connection slots" in lower:
+        return ("The database has no free connections. Lower DB_POOL_MAX, or use the Transaction pooler "
+                "(port 6543) in DATABASE_URL.")
+    if 'relation "public.documents" does not exist' in lower or 'relation "documents" does not exist' in lower:
+        return ("The database has no TestSphere tables yet. Apply backend/app/database/schema.sql "
+                "(Supabase → SQL editor), then retry.")
+    if "ssl" in lower and ("required" in lower or "refused" in lower):
+        return "The database requires SSL. Add ?sslmode=require to DATABASE_URL."
+    if "timeout" in lower or "timed out" in lower or "couldn't get a connection" in lower:
+        return "The database did not respond in time. Check the server's internet connection and DATABASE_URL."
+    if "connection refused" in lower:
+        return "Nothing is listening at DATABASE_URL's host and port. Check the connection string."
+    if "missing" in lower and "conninfo" in lower or "invalid dsn" in lower or "invalid connection option" in lower:
+        return "DATABASE_URL is not a valid PostgreSQL connection string (postgresql://user:password@host:port/db)."
+    return "The backend could not use the database (check DATABASE_URL and that the project is not paused)."
 
 
-SECRET_FILES_DIR = Path("/etc/secrets")
+def _json_default(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return to_iso(value)
+    if isinstance(value, (set, frozenset, tuple)):
+        return list(value)
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
 
 
-def _service_account_source(credentials: str) -> dict | str:
-    """The parsed key JSON, or the path to the key file.
-
-    Tolerates the value being wrapped in quotes, and a bare file name for a
-    Render Secret File (mounted under /etc/secrets).  A path that cannot be
-    found raises ``StoreUnavailableError`` naming the file, never the value
-    itself in case it is a mangled key.
-    """
-    from app.config import service_account_info
-
-    source = service_account_info(credentials, SECRET_FILES_DIR)
-    if source is not None:
-        return source
-    info = credentials.strip().strip("'\"").strip()
-    name = Path(info).name if info.lower().endswith(".json") and len(info) < 260 else "key.json"
-    raise StoreUnavailableError(
-        f"FIREBASE_CREDENTIALS points to a file that does not exist on this server ({name}). "
-        "Paste the key file's JSON contents into FIREBASE_CREDENTIALS, or upload it as a "
-        f"secret file and set the full path (e.g. {SECRET_FILES_DIR.as_posix()}/{name}).")
+def _dumps(obj: Any) -> str:
+    return json.dumps(obj, default=_json_default)
 
 
-def firebase_app(credentials: str | None, project_id: str | None) -> Any:
-    """The process-wide firebase-admin app (shared by Firestore and Firebase Auth).
+class PostgresStore(Store):
+    """PostgreSQL backend (Supabase in production).
 
-    *credentials* is the service-account JSON or a path to it; without it,
-    Application Default Credentials are used.  Under ``FIRESTORE_EMULATOR_HOST``
-    no credentials are needed.
-    """
-    try:
-        import firebase_admin
-        from firebase_admin import credentials as fb_credentials
-    except ImportError as exc:  # pragma: no cover - dependency is in requirements
-        raise StoreUnavailableError("firebase-admin is not installed on the server.") from exc
-
-    try:
-        return firebase_admin.get_app("testsphere")
-    except ValueError:
-        pass
-    try:
-        options = {"projectId": project_id} if project_id else None
-        if os.getenv("FIRESTORE_EMULATOR_HOST"):
-            from google.auth.credentials import AnonymousCredentials
-
-            class _EmulatorCredentials(fb_credentials.Base):
-                def get_credential(self):
-                    return AnonymousCredentials()
-
-            cred = _EmulatorCredentials()
-            options = {"projectId": project_id or "demo-testsphere"}
-        elif credentials:
-            cred = fb_credentials.Certificate(_service_account_source(credentials))
-        else:
-            cred = fb_credentials.ApplicationDefault()
-        return firebase_admin.initialize_app(cred, options, name="testsphere")
-    except StoreUnavailableError:
-        raise
-    except Exception as exc:
-        raise StoreUnavailableError(describe_firestore_error(exc)) from exc
-
-
-class FirestoreStore(Store):
-    """Cloud Firestore backend.
-
-    Documents live in a collection per entity with the integer id as the
-    document id; ids come from one counter document per collection
-    (``_meta/counters_<collection>``) incremented transactionally.  Equality filters run in Firestore; ordering
-    with filters is done in Python so no composite indexes are required.
+    One table holds every collection (``documents``: collection, id, doc
+    JSONB); see schema.sql.  Ids are claimed from a per-collection counter
+    row in the same statement as the insert, so they are unique and never
+    reused.  Equality filters are JSONB containment, served by a GIN index;
+    ``update_if`` is a single conditional UPDATE, so under contention
+    exactly one caller wins.
     """
 
-    name = "firestore"
+    name = "postgres"
 
-    def __init__(self, client: Any) -> None:
-        self._db = client
+    def __init__(self, dsn: str, *, max_size: int = 5) -> None:
+        try:
+            from psycopg_pool import ConnectionPool
+        except ImportError as exc:  # pragma: no cover - dependency is in requirements
+            raise StoreUnavailableError("psycopg-pool is not installed on the server.") from exc
+        # prepare_threshold=None: Supabase's transaction pooler (port 6543)
+        # cannot keep prepared statements between transactions
+        self._pool = ConnectionPool(
+            dsn, min_size=1, max_size=max(1, max_size), open=False, timeout=15,
+            kwargs={"autocommit": True, "prepare_threshold": None, "connect_timeout": 10},
+            check=ConnectionPool.check_connection, name="testsphere-store",
+        )
+        try:
+            self._pool.open(wait=False)
+        except Exception as exc:
+            raise StoreUnavailableError(describe_postgres_error(exc)) from exc
 
     @classmethod
-    def from_settings(cls, credentials: str | None, project_id: str | None) -> FirestoreStore:
-        try:
-            from firebase_admin import firestore
-        except ImportError as exc:  # pragma: no cover - dependency is in requirements
-            raise StoreUnavailableError("firebase-admin is not installed on the server.") from exc
-        app = firebase_app(credentials, project_id)
-        try:
-            return cls(firestore.client(app))
-        except Exception as exc:
-            raise StoreUnavailableError(describe_firestore_error(exc)) from exc
+    def from_settings(cls, dsn: str | None, *, max_size: int = 5) -> PostgresStore:
+        if not dsn:
+            raise StoreUnavailableError(
+                "DATABASE_BACKEND is postgres but DATABASE_URL is empty. Set it to the Supabase Session pooler "
+                "connection string (Supabase → Connect).")
+        return cls(dsn, max_size=max_size)
 
-    def _call(self, fn, *args, **kwargs):
+    def close(self) -> None:
+        self._pool.close()
+
+    def _run(self, sql: str, params: tuple | list = (), *, fetch: str | None = None) -> Any:
+        """Execute *sql*; fetch "one" / "all" rows, or the row count."""
         try:
-            return fn(*args, **kwargs)
+            with self._pool.connection() as conn, conn.cursor() as cur:
+                cur.execute(sql, params or None)  # None: a literal % in the SQL is not a placeholder
+                if fetch == "one":
+                    return cur.fetchone()
+                if fetch == "all":
+                    return cur.fetchall()
+                return cur.rowcount
         except StoreUnavailableError:
             raise
         except Exception as exc:
-            # google-api errors carry ~30 lines of metadata; the first line is the useful part
-            logger.error("Firestore error: %s", (str(exc).splitlines() or [repr(exc)])[0][:300])  # noqa: TRY400 - re-raised: the caller logs the stack
-            raise StoreUnavailableError(describe_firestore_error(exc)) from exc
+            # Never log the statement's parameters (documents can hold personal data)
+            logger.error("Database error: %s", (str(exc).splitlines() or [repr(exc)])[0][:300])  # noqa: TRY400 - re-raised: the caller logs the stack
+            raise StoreUnavailableError(describe_postgres_error(exc)) from exc
 
-    # Id allocation without transactions.  A transactional counter serializes
-    # every insert into a collection, and a burst of concurrent inserts (audit
-    # entries during a pipeline run) fails with "Transaction lock timeout".
-    # Instead each collection has a hint, _meta/counters_<collection>.next (the
-    # highest id handed out), raised with the atomic Maximum transform so it
-    # never goes down, and the id itself is claimed with create(), which fails
-    # if the document exists: Firestore guarantees uniqueness, a stale hint
-    # only costs a retry, and deleted ids are never reused.
-    _LEGACY_COUNTERS = "counters"  # older versions kept every collection's counter here
-    _MAX_ID_ATTEMPTS = 100
+    @staticmethod
+    def _jsonb(value: Any) -> Any:
+        from psycopg.types.json import Jsonb
 
-    def _counter_ref(self, collection: str):
-        return self._db.collection("_meta").document(f"counters_{collection}")
+        return Jsonb(value, dumps=_dumps)
 
-    def _id_hint(self, collection: str) -> int:
-        snap = self._counter_ref(collection).get()
-        if snap.exists:
-            return int((snap.to_dict() or {}).get("next", 0))
-        # First use: continue from the legacy shared counter
-        legacy = self._db.collection("_meta").document(self._LEGACY_COUNTERS).get()
-        return int((legacy.to_dict() or {}).get(collection, 0)) if legacy.exists else 0
+    def _where(self, collection: str, equals: dict[str, Any]) -> tuple[str, list[Any]]:
+        """WHERE clause matching *equals* the way MemoryStore does (a missing field equals None)."""
+        clauses, params = ["collection = %s"], [collection]
+        contained = {k: v for k, v in equals.items() if v is not None and not isinstance(v, (dict, list))}
+        if contained:
+            clauses.append("doc @> %s")
+            params.append(self._jsonb(contained))
+        for field, value in equals.items():
+            if value is None:
+                clauses.append("coalesce(doc -> %s::text, 'null'::jsonb) = 'null'::jsonb")
+                params.append(field)
+            elif isinstance(value, (dict, list)):
+                clauses.append("doc -> %s::text = %s")
+                params.extend([field, self._jsonb(value)])
+        return " and ".join(clauses), params
+
+    @staticmethod
+    def _record(row: Any) -> Record | None:
+        return Record(row[0]) if row else None
+
+    # ── Primitives ────────────────────────────────────────────
+
+    def ensure_schema(self) -> None:
+        """Create the tables and indexes if they are missing (schema.sql; idempotent)."""
+        self._run(SCHEMA)
 
     def _create(self, collection, data):
-        from google.api_core.exceptions import AlreadyExists
-        from google.cloud.firestore_v1.transforms import Maximum
-
-        def run():
-            doc_id = self._id_hint(collection)
-            for _ in range(self._MAX_ID_ATTEMPTS):
-                doc_id += 1
-                doc = {"id": doc_id, **data}
-                try:
-                    self._db.collection(collection).document(str(doc_id)).create(doc)
-                except AlreadyExists:
-                    continue  # taken by a concurrent insert: the next id
-                self._counter_ref(collection).set({"next": Maximum(doc_id)}, merge=True)
-                return Record(doc)
-            raise StoreUnavailableError(f"Could not allocate a free id in {collection}.")
-        return self._call(run)
+        row = self._run(
+            """
+            with claimed as (
+                insert into public.document_counters as c (collection, last_id) values (%s, 1)
+                on conflict (collection) do update set last_id = c.last_id + 1
+                returning last_id
+            )
+            insert into public.documents (collection, id, doc)
+            select %s, claimed.last_id, %s || jsonb_build_object('id', claimed.last_id) from claimed
+            returning doc
+            """,
+            (collection, collection, self._jsonb(data)), fetch="one")
+        return self._record(row)
 
     def get(self, collection, doc_id):
-        def run():
-            snap = self._db.collection(collection).document(str(_as_int(doc_id))).get()
-            return Record(snap.to_dict()) if snap.exists else None
-        return self._call(run)
+        row = self._run("select doc from public.documents where collection = %s and id = %s",
+                        (collection, _as_int(doc_id)), fetch="one")
+        return self._record(row)
 
     def find(self, collection, *, order_by=None, descending=False, limit=None, **equals):
-        def run():
-            from google.cloud.firestore_v1.base_query import FieldFilter
-
-            query = self._db.collection(collection)
-            for field, value in equals.items():
-                query = query.where(filter=FieldFilter(field, "==", value))
-            if order_by and (not equals or limit):
-                # Ordering in Firestore: automatic single-field index without
-                # filters; with equality filters a composite index (see
-                # firestore.indexes.json), else fall back to sorting here.
-                direction = "DESCENDING" if descending else "ASCENDING"
-                ordered = query.order_by(order_by, direction=direction)
-                if limit:
-                    ordered = ordered.limit(limit)
-                try:
-                    return [Record(s.to_dict()) for s in ordered.stream()]
-                except Exception as exc:  # noqa: BLE001 - only a missing index is retried below
-                    if not equals or "index" not in str(exc).lower():
-                        raise
-                    self._warn_missing_index(collection, equals, order_by, exc)
-            rows = [Record(s.to_dict()) for s in query.stream()]
-            return _sort_and_limit(rows, order_by, descending, limit)
-        return self._call(run)
+        where, params = self._where(collection, equals)
+        direction = "desc" if descending else "asc"  # asc: nulls last, desc: nulls first, as _sort_and_limit
+        if not order_by or order_by == "id":
+            order = f"id {direction}"
+        else:
+            order = f"nullif(doc -> %s::text, 'null'::jsonb) {direction}, id asc"
+            params.append(order_by)
+        sql = f"select doc from public.documents where {where} order by {order}"  # nosec B608 - fixed fragments; values are parameters
+        if limit:
+            sql += " limit %s"
+            params.append(int(limit))
+        return [Record(r[0]) for r in self._run(sql, params, fetch="all")]
 
     def find_at_most(self, collection, field, value):
-        def run():
-            from google.cloud.firestore_v1.base_query import FieldFilter
-
-            # Single-field range: served by Firestore's automatic index; only matches are read (and billed)
-            query = self._db.collection(collection).where(filter=FieldFilter(field, "<=", value))
-            return [Record(s.to_dict()) for s in query.stream()]
-        return self._call(run)
-
-    _warned_indexes: set = set()
-
-    def _warn_missing_index(self, collection: str, equals: dict, order_by: str, exc: Exception) -> None:
-        key = (collection, tuple(sorted(equals)), order_by)
-        if key not in self._warned_indexes:
-            self._warned_indexes.add(key)
-            link = next((w for w in str(exc).split() if w.startswith("https://console.firebase")), None)
-            logger.warning("Firestore index missing for %s filtered by %s ordered by %s: reading every matching "
-                           "document instead. Create it with `firebase deploy --only firestore:indexes`%s",
-                           collection, ", ".join(sorted(equals)), order_by, f" or open {link}" if link else "")
+        rows = self._run(
+            """
+            select doc from public.documents
+            where collection = %s
+              and jsonb_typeof(doc -> %s::text) = jsonb_typeof(%s)
+              and doc -> %s::text <= %s
+            order by id
+            """,
+            (collection, field, self._jsonb(value), field, self._jsonb(value)), fetch="all")
+        return [Record(r[0]) for r in rows]
 
     def count(self, collection, **equals):
-        def run():
-            from google.cloud.firestore_v1.base_query import FieldFilter
-
-            query = self._db.collection(collection)
-            for field, value in equals.items():
-                query = query.where(filter=FieldFilter(field, "==", value))
-            return int(query.count().get()[0][0].value)
-        return self._call(run)
+        where, params = self._where(collection, equals)
+        row = self._run(f"select count(*) from public.documents where {where}", params, fetch="one")  # nosec B608 - fixed fragments; values are parameters
+        return int(row[0])
 
     def _update(self, collection, doc_id, changes):
-        def run():
-            ref = self._db.collection(collection).document(str(_as_int(doc_id)))
-            if not ref.get().exists:
-                return None
-            ref.update(changes)
-            return Record(ref.get().to_dict())
-        return self._call(run)
+        changes = {k: v for k, v in changes.items() if k != "id"}
+        row = self._run("update public.documents set doc = doc || %s where collection = %s and id = %s returning doc",
+                        (self._jsonb(changes), collection, _as_int(doc_id)), fetch="one")
+        return self._record(row)
 
     def _update_if(self, collection, doc_id, field, expected, changes):
-        """Compare-and-set without a transaction: the write carries the read's
-        update time as a precondition, so it lands only if nobody changed the
-        document in between.  Under contention exactly one caller wins and the
-        rest get False at once; transactions instead queued on the document's
-        lock and could all give up ("Failed to commit transaction")."""
-        from google.api_core.exceptions import Aborted, FailedPrecondition, NotFound
-
-        ref = self._db.collection(collection).document(str(_as_int(doc_id)))
-
-        def run() -> bool:
-            snap = ref.get()
-            if not snap.exists or (snap.to_dict() or {}).get(field) != expected:
-                return False
-            try:
-                ref.update(changes, option=self._db.write_option(last_update_time=snap.update_time))
-            except (FailedPrecondition, Aborted, NotFound):
-                return False  # changed or deleted since it was read: someone else won
-            return True
-
-        return self._call(run)
+        changes = {k: v for k, v in changes.items() if k != "id"}
+        if expected is None:
+            condition = "coalesce(doc -> %s::text, 'null'::jsonb) = 'null'::jsonb"
+            cond_params: list[Any] = [field]
+        else:
+            condition = "doc -> %s::text = %s"
+            cond_params = [field, self._jsonb(expected)]
+        # One statement: a concurrent writer of the same row waits, then
+        # re-checks the condition against the committed value and matches nothing
+        count = self._run(
+            f"update public.documents set doc = doc || %s where collection = %s and id = %s and {condition}",  # nosec B608 - fixed fragments; values are parameters
+            [self._jsonb(changes), collection, _as_int(doc_id), *cond_params])
+        return count == 1
 
     def delete(self, collection, doc_id):
-        def run():
-            ref = self._db.collection(collection).document(str(_as_int(doc_id)))
-            if not ref.get().exists:
-                return False
-            ref.delete()
-            return True
-        return self._call(run)
+        return self._run("delete from public.documents where collection = %s and id = %s",
+                         (collection, _as_int(doc_id))) == 1
+
+    def delete_where(self, collection, **equals):
+        where, params = self._where(collection, equals)
+        rows = self._run(f"delete from public.documents where {where} returning doc", params, fetch="all")  # nosec B608 - fixed fragments; values are parameters
+        return sorted((Record(r[0]) for r in rows), key=lambda r: r.get("id") or 0)
 
     def ping(self) -> None:
-        self._call(lambda: self._db.collection("_meta").document("counters").get())
+        self._run("select 1 from public.documents limit 1", fetch="one")
 
     def clear(self) -> None:
-        def run():
-            for name in (*COLLECTIONS, "_meta"):
-                for snap in self._db.collection(name).stream():
-                    snap.reference.delete()
-        self._call(run)
+        self._run("truncate public.documents, public.document_counters")
 
 
 # ---------------------------------------------------------------------------
@@ -556,14 +548,18 @@ class FirestoreStore(Store):
 # ---------------------------------------------------------------------------
 
 
-def create_store(backend: str, *, local_path: str, credentials: str | None, project_id: str | None) -> Store:
+def create_store(backend: str, *, local_path: str, database_url: str | None = None, pool_max: int = 5) -> Store:
     if backend == "memory":
         return MemoryStore()
     if backend == "local":
         return LocalStore(local_path)
+    if backend == "postgres":
+        return PostgresStore.from_settings(database_url, max_size=pool_max)
     if backend == "firestore":
-        return FirestoreStore.from_settings(credentials, project_id)
-    raise StoreUnavailableError(f"Unknown DATABASE_BACKEND '{backend}' (use firestore, local or memory).")
+        raise StoreUnavailableError(
+            "Firestore is no longer supported: TestSphere now stores its data in Supabase (PostgreSQL). Set "
+            "DATABASE_URL (DATABASE_BACKEND=postgres) to the Supabase Session pooler connection string.")
+    raise StoreUnavailableError(f"Unknown DATABASE_BACKEND '{backend}' (use postgres, local or memory).")
 
 
 def iter_ids(rows: Iterable[Record]) -> list[int]:

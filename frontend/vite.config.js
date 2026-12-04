@@ -24,7 +24,7 @@ export default defineConfig({
         // app, so browsers keep them cached across deploys
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
-          if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) return 'firebase';
+          if (id.includes('/node_modules/@supabase/')) return 'supabase';
           if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react';
           return 'vendor';
         },

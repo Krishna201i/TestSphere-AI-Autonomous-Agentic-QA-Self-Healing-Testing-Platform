@@ -3,7 +3,7 @@ TestSphere-AI — Persistent Memory Store
 
 Write-through ``MemoryStore`` that survives restarts.  Every stored record is
 written as JSON to the ``agent_memory`` collection of a document store
-(Firestore in production) and kept in the in-memory indexes inherited from
+(PostgreSQL in production) and kept in the in-memory indexes inherited from
 ``InMemoryStore``, so all query logic is shared; on construction the
 collection is replayed to rebuild those indexes.
 

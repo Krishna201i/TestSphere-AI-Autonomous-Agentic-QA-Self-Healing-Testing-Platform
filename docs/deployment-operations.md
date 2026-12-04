@@ -19,9 +19,12 @@ All settings can be configured via environment variables or a `.env` file at rep
 ### 2.1 Backend & Database Settings
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
-| `DATABASE_BACKEND` | `firestore` if credentials set, else `local` | `firestore` (production), `local` (JSON file), `memory` (tests) |
-| `FIREBASE_CREDENTIALS` | `""` | Service-account key JSON (whole file contents) or a path to it. A bare file name also resolves to a mounted secret file in `/etc/secrets/`. On EC2 the value comes from SSM (`/testsphere/*`) |
-| `FIREBASE_PROJECT_ID` | from the key | Firebase project id (optional) |
+| `DATABASE_BACKEND` | `postgres` if `DATABASE_URL` set, else `local` | `postgres` (production: Supabase), `local` (JSON file), `memory` (tests) |
+| `DATABASE_URL` | `""` | PostgreSQL connection string. On Supabase: Connect → **Session pooler** (`postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`); the direct `db.<ref>.supabase.co` address is IPv6-only. On EC2 the value comes from SSM (`/testsphere/*`) |
+| `DB_POOL_MAX` | `5` | Database connections each process (API, worker) keeps open at most |
+| `SUPABASE_URL` | `""` | `https://<project-ref>.supabase.co`: sign-in, and artifact storage with the secret key |
+| `SUPABASE_PUBLISHABLE_KEY` | `""` | Public key (`sb_publishable_…` or the legacy anon key) the dashboard signs in with (Project settings → API keys). Not a secret |
+| `SUPABASE_SECRET_KEY` | `""` | **Secret**, server only (`sb_secret_…` or the legacy service_role key): artifact storage, and deleting a user's sign-in when they delete their account |
 | `LOCAL_DB_PATH` | `./data/local_db.json` | Database file for `DATABASE_BACKEND=local` |
 | `API_HOST` | `0.0.0.0` | Host binding interface for FastAPI |
 | `API_PORT` | `8000` | Port for FastAPI server |
@@ -31,26 +34,25 @@ All settings can be configured via environment variables or a `.env` file at rep
 ### 2.1a Sign-in & Automated Pipeline
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
-| `AUTH_REQUIRED` | `true` if Firebase credentials set, else `false` | Require Firebase sign-in for every API call; each user sees only their own data. `false` = single local user. On a hosted server (`APP_ENV` other than `development`, or a known hosting platform) the backend **refuses to start** if sign-in is off only because credentials are missing; set `AUTH_REQUIRED=false` to run open on purpose |
-| `FIREBASE_WEB_API_KEY` | `""` | Public web API key (Firebase console → Project settings → General → Your apps → Web app). Needed for the login page |
-| `FIREBASE_AUTH_DOMAIN` | `<project id>.firebaseapp.com` | Auth domain for the login page (optional) |
+| `AUTH_REQUIRED` | `true` if `SUPABASE_URL` set, else `false` | Require Supabase sign-in for every API call; each user sees only their own data. `false` = single local user. On a hosted server (`APP_ENV` other than `development`, or a known hosting platform) the backend **refuses to start** if sign-in is off only because Supabase is not configured; set `AUTH_REQUIRED=false` to run open on purpose |
 | `SCHEDULER_ENABLED` | `true` | Run scheduled pipeline re-runs while the server is awake |
 | `SCHEDULER_INTERVAL_SECONDS` | `60` | How often the scheduler checks for due projects |
 | `CRON_SECRET` | `""` | Enables `POST /api/pipelines/scheduler/tick` (header `X-Cron-Secret`) so an external cron can wake a sleeping host and start due runs |
 
-Firebase console setup for sign-in: **Authentication → Get started**, enable **Email/Password** (and **Google** if wanted)
-under *Sign-in method*, and add the dashboard's domain under *Settings → Authorized domains*.
+Supabase setup for sign-in (Authentication): under *Sign In / Providers* enable **Email** and, if wanted, **Google**
+and **GitHub** (each needs an OAuth app whose callback URL is `https://<project-ref>.supabase.co/auth/v1/callback`);
+under *URL Configuration* set the **Site URL** to the dashboard's address and add `https://<dashboard-domain>/**` to the
+Redirect URLs. The backend checks each access token's signature against the project's public keys
+(`SUPABASE_URL/auth/v1/.well-known/jwks.json`), its audience and issuer, so it needs no JWT secret.
 
 **Dashboard hosted apart from the API.** In Docker the frontend container serves the dashboard and proxies `/api` on the
 same origin; run from source, the API serves `frontend/dist` itself once it is built. Neither needs extra settings.
 To host the dashboard elsewhere instead, build it with `VITE_API_URL` set to the backend's URL (e.g.
 `https://api.example.com`), and set `CORS_ORIGINS` on the backend to the dashboard's origin. Without `VITE_API_URL` the dashboard
 calls its own host, which answers with the app's HTML page; the dashboard then says so instead of failing to parse
-it. For a local build, `VITE_API_URL` is read from the `.env` at the repository root. Google and GitHub sign-in use a
-pop-up; when the browser blocks it, the dashboard asks the user to allow pop-ups. The redirect fallback is only used
-when `FIREBASE_AUTH_DOMAIN` is the dashboard's own domain (with `/__/auth/*` proxied to
-`<project>.firebaseapp.com`, as in Firebase's *redirect best practices*), because browsers that partition
-third-party storage return from a redirect to another domain signed out.
+it. For a local build, `VITE_API_URL` is read from the `.env` at the repository root. Google and GitHub sign-in are
+full-page redirects (PKCE): the browser goes to the provider and comes back to the dashboard, which exchanges the
+returned code for a session; no pop-ups and no third-party cookies are involved.
 GitHub push webhooks are per project: the Automation page shows each project's payload URL and secret.
 
 ### 2.2 AI Agent Settings
@@ -81,7 +83,7 @@ GitHub push webhooks are per project: the Automation page shows each project's p
 | `SANDBOX_NETWORK` / `SANDBOX_MEMORY` / `SANDBOX_CPUS` / `SANDBOX_TIMEOUT` | `testsphere-sandbox` / `768m` / `1` / `600` | The sandbox's Docker network (bridge `ts-sandbox0`, created when missing), per-container memory and CPU caps, and seconds allowed for installing and again for testing |
 | `SECURITY_SCAN_ALLOWED_HOSTS` | `""` | Extra hosts the scanner may contact (loopback always allowed); the active scanner is held to the same list |
 | `SECURITY_ACTIVE_SCAN` | `false` | Allow active (DAST) scanning — reflected XSS, SQL injection and open-redirect probes that send crafted inputs. Off by default; turn it on only where you are authorized to attack the targets in `SECURITY_SCAN_ALLOWED_HOSTS`. A scan or project still has to ask for it |
-| `SECURITY_ACTIVE_SCAN_USERS` | *(empty)* | Optional. With sign-in on, any account may run active scans against the sites whose ownership it verified (Security → Sites for active testing); a comma-separated list of Firebase uids narrows that to those accounts. Empty is accepted only while ownership proof is required (`REQUIRE_DOMAIN_VERIFICATION`). Ignored when sign-in is off |
+| `SECURITY_ACTIVE_SCAN_USERS` | *(empty)* | Optional. With sign-in on, any account may run active scans against the sites whose ownership it verified (Security → Sites for active testing); a comma-separated list of user ids (Supabase Auth) narrows that to those accounts. Empty is accepted only while ownership proof is required (`REQUIRE_DOMAIN_VERIFICATION`). Ignored when sign-in is off |
 | `SECURITY_ACTIVE_MAX_REQUESTS` | `300` | Hard cap on requests the active scanner sends per scan |
 | `RATE_LIMIT_RUNS_PER_MINUTE` | `10` | Runs, scans and clones each user may start per minute (`0` disables); over it the API answers 429 |
 | `RATE_LIMIT_BACKEND` | `memory` | `memory` counts per process (right for one instance); `database` shares the count between instances, at one read and one write per run start. With several API instances, also route each `/api/workflow/stream` client back to the instance running its workflow (sticky sessions): live run events stay in that instance's memory |
@@ -94,7 +96,7 @@ GitHub push webhooks are per project: the Automation page shows each project's p
 | `PIPELINE_DEEP_PAGES` | `3` | How many of those pages are analyzed for content checks (title, heading, form controls present); the rest only must render. Forms on them are never submitted |
 | `PIPELINE_AI_PLANNER` | `auto` | `auto`: AI-written tests when a real model is configured; `on` / `off` force it |
 | `PIPELINE_AI_EXPLORER` / `PIPELINE_AI_EXPLORER_TIMEOUT` | `auto` / `240` | `auto`: with a real model, an AI agent reaches the project's written goal in a browser once (up to 15 steps, typing only values from the goal, refusing delete/pay/sign-out elements, ending with an outcome check it must pass) and saves the steps as the quarantined test "AI explored: …"; later runs replay it without the model, and the goal is explored again only after a failed replay or a changed goal. Seconds allowed for one exploration |
-| `PIPELINE_EXECUTION` | `inline` | `inline`: pipeline runs execute in the API process. `worker`: the API only queues them and a separate `python -m app.worker` service executes them (and runs the scheduler). Requires Firestore. See §3.1 |
+| `PIPELINE_EXECUTION` | `inline` | `inline`: pipeline runs execute in the API process. `worker`: the API only queues them and a separate `python -m app.worker` service executes them (and runs the scheduler). Requires the shared PostgreSQL database. See §3.1 |
 | `WORKER_POLL_SECONDS` / `WORKER_HEARTBEAT_SECONDS` / `WORKER_STALE_SECONDS` | `5` / `30` / `600` | Worker queue polling; heartbeat while a run executes; a running run silent for longer than the stale limit is marked interrupted |
 | `DASHBOARD_URL` | `""` | Public address of the dashboard, used for "Open run" links in Slack alerts |
 | `PRIVACY_CONTACT` | `""` | E-mail or URL users contact about their data, shown on the dashboard's privacy notice (`#/privacy`, readable before sign-in). Without it the notice says "the operator of this server" |
@@ -115,10 +117,10 @@ GitHub push webhooks are per project: the Automation page shows each project's p
 ### 2.3a Run evidence and integrations
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
-| `ARTIFACT_STORE` | `local` | `local` keeps run artifacts on this server's disk (lost with the disk; on EC2 the API and worker share them through a Docker volume). `s3` stores them in an S3 bucket and `gcs` in a Cloud Storage bucket: either survives losing the server |
-| `ARTIFACT_BUCKET` | `""` | With `s3`: a private bucket in the server's Region, reached with the default AWS credentials (the instance role on EC2, which needs `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:ListBucket` on it, plus `s3:GetLifecycleConfiguration`/`s3:PutLifecycleConfiguration` to apply the retention; see `deploy/aws-ec2/README.md`). With `gcs`: the bucket, e.g. the Firebase project's default `<project-id>.appspot.com` (Firebase console → Storage). The service account in `FIREBASE_CREDENTIALS` needs *Storage Object Admin* on it. Artifacts live under `testsphere-artifacts/` |
+| `ARTIFACT_STORE` | `local` | `local` keeps run artifacts on this server's disk (lost with the disk). `supabase` stores them in a private Supabase Storage bucket, reached with `SUPABASE_URL` and `SUPABASE_SECRET_KEY`: it survives losing the server and is shared by the API and the worker (the EC2 compose file's default) |
+| `ARTIFACT_BUCKET` | `testsphere-artifacts` | The Supabase Storage bucket. It and the `testsphere_artifact_names` function the store lists with are created by `supabase/migrations/` |
 | `ARTIFACT_TRACES` | `true` | Record a Playwright trace (`.zip`, typically 1–5 MB) for every test run, downloadable from the run page |
-| `ARTIFACT_RETENTION_DAYS` | `30` | Delete artifacts after this many days (`0` keeps them until the execution or account is deleted). On S3 this is a lifecycle rule on `testsphere-artifacts/`; on GCS a bucket lifecycle rule set on first use (needs `storage.buckets.update`; otherwise add the rule in the console) |
+| `ARTIFACT_RETENTION_DAYS` | `30` | Delete artifacts after this many days (`0` keeps them until the execution or account is deleted). The server deletes them itself every few hours; a visual baseline still in use is re-saved on every comparison, so it never expires |
 
 **Fix patches** (Security → Remediation → *Fix patch for your code*): the open findings of a site become a
 `git apply`-able diff against its repository (the project's *Git repository*, or one pasted in the form).
@@ -169,13 +171,14 @@ stored encrypted, sent as an `Authorization` header scoped to that one host (nev
 or error messages, and not after a redirect to another host), and used only for its owner's projects.
 A GitHub token needs *Contents: Read* on the repository to clone it.
 
-**GitHub sign-in.** With the GitHub provider enabled in Firebase (Authentication → Sign-in method → GitHub, using
-a GitHub OAuth App whose callback URL is `https://<project>.firebaseapp.com/__/auth/handler`), the sign-in page
-offers *Continue with GitHub*. Sign-in asks GitHub only for the user's identity. Repository access is separate:
-**Connect with GitHub** in Profile → Integrations opens a GitHub window asking for the `repo` scope, links GitHub
-to the account (or re-confirms it), and stores the token like a pasted one. Users who want access to only some
-repositories can paste a fine-grained token instead. An email that already has an account with Google or a
-password must sign in that way first; Firebase does not merge accounts by itself.
+**GitHub sign-in.** With the GitHub provider enabled in Supabase (Authentication → Sign In / Providers → GitHub,
+using a GitHub OAuth App whose callback URL is `https://<project-ref>.supabase.co/auth/v1/callback`), the sign-in
+page offers *Continue with GitHub*. Sign-in asks GitHub only for the user's identity. Repository access is separate:
+**Connect with GitHub** in Profile → Integrations goes to GitHub asking for the `repo` scope, links GitHub to the
+account (or re-confirms it) and, back on the dashboard, stores the token like a pasted one. Linking needs **Allow
+manual linking** on (Authentication → Sign In / Providers). Users who want access to only some repositories can
+paste a fine-grained token instead. Supabase links Google, GitHub and password sign-ins that share a verified
+email to one account by itself.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
@@ -188,19 +191,18 @@ Slack alerts are set per project in Autopilot → project → Settings: paste a 
 
 ---
 
-## 2.4 Firestore rules and indexes
+## 2.4 Database schema
 
-`firestore.rules` denies all client access (only the backend's Admin SDK, which bypasses rules, uses the
-database). `firestore.indexes.json` lists the composite indexes for "newest N of my …" queries (test
-executions, pipeline runs, audit events, blueprints). Deploy both with the Firebase CLI:
+All data lives in one PostgreSQL table, `public.documents` (collection, integer id, the document as JSONB), with
+per-collection id counters in `public.document_counters`: [`backend/app/database/schema.sql`](../backend/app/database/schema.sql).
+Equality filters are JSONB containment served by a GIN index, and most queries also use the `(collection,
+owner_uid)` index. Row level security is on with no policies and the Supabase API roles have no privileges, so the
+publishable key the dashboard holds cannot reach the data: only the backend, connected as the database owner, can.
+The artifact bucket is in [`supabase/migrations/`](../supabase/migrations). Apply both in the Supabase SQL editor
+(or `supabase db push`); the backend's tests and the migration script create the tables themselves.
 
-```bash
-npm install -g firebase-tools && firebase login
-firebase deploy --only firestore --project <your-project-id>
-```
-
-Without the indexes everything still works: the backend reads every matching document and sorts them
-itself, and logs a one-time warning with a link that creates the missing index.
+**Moving from Firebase.** The Supabase database starts empty (Firebase data is not carried over). Switch-over
+steps: the EC2 runbook, [*Moving from Firebase to Supabase*](../deploy/aws-ec2/README.md#moving-from-firebase-to-supabase).
 
 ---
 
@@ -215,7 +217,7 @@ TestSphere runs as **two containers**, one per image:
 
 The frontend finds the backend through `BACKEND_HOST` (default `backend:8000`) and resolves it on each request
 with `NGINX_RESOLVER` (default Docker's `127.0.0.11`), so a recreated backend container is picked up without
-restarting nginx. The frontend image holds no settings: the same image runs anywhere, and the Firebase sign-in
+restarting nginx. The frontend image holds no settings: the same image runs anywhere, and the Supabase sign-in
 configuration comes from the backend (`/api/system`) at run time.
 
 Locally, with [`docker-compose.yml`](../docker-compose.yml) at the root:
@@ -240,7 +242,7 @@ service, fits a free host, but Chromium shares the API's memory and a restart in
 With a worker:
 
 1. Set `PIPELINE_EXECUTION=worker` on **both** the API and the worker (same environment otherwise,
-   including Firestore credentials; the worker refuses to start without a shared database).
+   including `DATABASE_URL`; the worker refuses to start without a shared database).
 2. Run the worker: `python -m app.worker` (Docker: `docker run --env-file .env testsphere-backend python -m app.worker`;
    on AWS EC2: the `worker` service in [`deploy/aws-ec2/docker-compose.yml`](../deploy/aws-ec2/docker-compose.yml)).
 

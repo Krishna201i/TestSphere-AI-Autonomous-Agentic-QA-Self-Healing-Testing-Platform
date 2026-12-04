@@ -1,6 +1,7 @@
 """
-Sign-in (Firebase ID tokens, verification stubbed), per-user data isolation
-and the profile endpoints.
+Sign-in (Supabase access tokens: real signature checks against a test key, and
+verification stubbed for the API tests), per-user data isolation and the
+profile endpoints.
 """
 
 import pytest
@@ -11,8 +12,8 @@ from app.config import settings
 from app.main import app
 
 TOKENS = {
-    "token-alice": {"uid": "alice", "email": "alice@example.com", "name": "Alice", "firebase": {"sign_in_provider": "password"}},
-    "token-bob": {"uid": "bob", "email": "bob@example.com", "firebase": {"sign_in_provider": "google.com"}},
+    "token-alice": {"sub": "alice", "email": "alice@example.com", "user_metadata": {"full_name": "Alice"}, "app_metadata": {"provider": "email"}},
+    "token-bob": {"sub": "bob", "email": "bob@example.com", "app_metadata": {"provider": "google"}},
 }
 
 
@@ -50,7 +51,7 @@ def test_health_and_system_stay_public(client):
     assert client.get("/api/health").status_code == 200
     system = client.get("/api/system").json()
     assert system["auth"]["required"] is True
-    assert system["auth"]["provider"] == "firebase"
+    assert system["auth"]["provider"] == "supabase"
 
 
 def test_users_only_see_their_own_data(client):
@@ -82,7 +83,7 @@ def test_profile_is_created_on_first_sign_in_and_editable(client):
     assert me["uid"] == "bob"
     assert me["email"] == "bob@example.com"
     assert me["display_name"] == "bob"  # from the email when the token has no name
-    assert me["provider"] == "google.com"
+    assert me["provider"] == "google"
     assert me["stats"]["projects"] == 0
 
     updated = client.put("/api/me", json={"display_name": "Bob B", "organization": "QA Inc"}, headers=as_user("token-bob")).json()
@@ -97,7 +98,7 @@ def test_sign_in_off_runs_as_the_local_user():
     client = TestClient(app)  # conftest: AUTH_REQUIRED=false
     me = client.get("/api/me").json()
     assert me["local"] is True
-    assert client.get("/api/system").json()["auth"] == {"required": False, "provider": "local", "firebase": None}
+    assert client.get("/api/system").json()["auth"] == {"required": False, "provider": "local", "supabase": None}
 
 
 def test_workflow_events_are_only_streamed_to_the_runs_owner(client, monkeypatch):
@@ -141,7 +142,7 @@ def test_unknown_or_eventless_workflows_are_404_not_invented(client):
 def test_system_info_shows_deployment_details_only_when_signed_in(client):
     anonymous = client.get("/api/system").json()
     assert set(anonymous) == {"service", "api_version", "auth", "privacy"}  # sign-in + the privacy notice
-    assert anonymous["auth"]["firebase"] is not None
+    assert anonymous["auth"]["supabase"] is not None
 
     expired = client.get("/api/system", headers=as_user("forged"))
     assert expired.status_code == 200 and "llm" not in expired.json()  # no 401: the login page still needs it
@@ -235,3 +236,148 @@ def test_api_tokens_let_an_agent_act_as_the_user_until_revoked(client, fresh_sto
     resp = client.get("/api/projects", headers=agent)
     assert resp.status_code == 401 and "revoked" in resp.json()["detail"]
     assert client.get("/api/projects", headers=as_user("tsk_made-up")).status_code == 401
+
+
+# ── Supabase access tokens, verified for real (ES256, like the project's keys) ──
+
+SUPABASE = "https://testref.supabase.co"
+
+
+@pytest.fixture
+def signer(monkeypatch):
+    """Sign tokens with a fresh P-256 key that the server's JWKS client hands back."""
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+
+    class FakeJwks:
+        def get_signing_key_from_jwt(self, token):
+            if jwt.get_unverified_header(token).get("kid") != "k1":
+                raise jwt.PyJWKClientError('Unable to find a signing key that matches: "other"')
+            return type("Key", (), {"key": key.public_key()})()
+
+    monkeypatch.setattr(settings, "SUPABASE_URL", SUPABASE)
+    monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(auth, "_jwks", lambda: FakeJwks())
+
+    def sign(signing_key=key, kid="k1", algorithm="ES256", **overrides):
+        now = int(time.time())
+        claims = {"sub": "0b9a6f3e-uuid", "aud": "authenticated", "iss": f"{SUPABASE}/auth/v1", "exp": now + 3600,
+                  "iat": now, "email": "carol@example.com", "role": "authenticated",
+                  "user_metadata": {"full_name": "Carol", "avatar_url": "https://img.example/c.png"},
+                  "app_metadata": {"provider": "github"}, **overrides}
+        return jwt.encode({k: v for k, v in claims.items() if v is not None}, signing_key, algorithm=algorithm,
+                          headers={"kid": kid})
+    return sign
+
+
+def test_a_valid_supabase_token_becomes_the_user(signer):
+    user = auth.get_current_user(f"Bearer {signer()}")
+    assert (user.uid, user.email, user.name, user.picture, user.provider) == (
+        "0b9a6f3e-uuid", "carol@example.com", "Carol", "https://img.example/c.png", "github")
+
+
+@pytest.mark.parametrize("overrides", [
+    {"exp": 1},                                     # expired
+    {"aud": "anon"},                                # not a signed-in user's token
+    {"iss": "https://other.supabase.co/auth/v1"},   # another project
+    {"sub": None},                                  # no subject
+])
+def test_bad_supabase_tokens_are_401(signer, monkeypatch, overrides):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as err:
+        auth.get_current_user(f"Bearer {signer(**overrides)}")
+    assert err.value.status_code == 401
+
+
+def test_a_token_from_another_project_says_so(signer, monkeypatch):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as err:
+        auth.get_current_user(f"Bearer {signer(kid='other')}")
+    assert err.value.status_code == 401 and SUPABASE in err.value.detail
+
+
+def test_a_token_signed_with_another_key_is_401(signer, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as err:
+        auth.get_current_user(f"Bearer {signer(signing_key=ec.generate_private_key(ec.SECP256R1()))}")
+    assert err.value.status_code == 401
+
+
+def test_a_symmetric_token_is_never_accepted(signer, monkeypatch):
+    """HS256 signed with a guessable secret must not pass for the project's ES256 keys."""
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as err:
+        auth.get_current_user(f"Bearer {signer(signing_key='secret' * 6, algorithm='HS256')}")
+    assert err.value.status_code == 401
+
+
+def test_guest_sessions_are_refused(signer, monkeypatch):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as err:
+        auth.get_current_user(f"Bearer {signer(is_anonymous=True)}")
+    assert err.value.status_code == 401 and "Guest" in err.value.detail
+
+
+def test_unreachable_signing_keys_are_503_not_401(signer, monkeypatch):
+    import jwt
+    from fastapi import HTTPException
+
+    class Down:
+        def get_signing_key_from_jwt(self, token):
+            raise jwt.PyJWKClientConnectionError("Fail to fetch data from the url, err: timed out")
+
+    token = signer()
+    monkeypatch.setattr(auth, "_jwks", lambda: Down())
+    with pytest.raises(HTTPException) as err:
+        auth.get_current_user(f"Bearer {token}")
+    assert err.value.status_code == 503
+
+
+def test_without_supabase_url_sign_in_is_unavailable(monkeypatch):
+    monkeypatch.setattr(settings, "SUPABASE_URL", "")
+    auth.reset_jwks_cache()
+    with pytest.raises(auth.AuthUnavailableError, match="SUPABASE_URL"):
+        auth.verify_token("a.b.c")
+
+
+def test_the_system_endpoint_hands_the_dashboard_only_public_supabase_config(client, monkeypatch):
+    monkeypatch.setattr(settings, "SUPABASE_URL", SUPABASE)
+    monkeypatch.setattr(settings, "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_abc")
+    monkeypatch.setattr(settings, "SUPABASE_SECRET_KEY", "sb_secret_never_shown")
+    body = client.get("/api/system").text
+    assert "sb_publishable_abc" in body and SUPABASE in body
+    assert "sb_secret_never_shown" not in body
+    assert "sb_secret_never_shown" not in client.get("/api/system", headers=as_user("token-alice")).text
+
+
+def test_deleting_the_sign_in_account_calls_the_supabase_admin_api(monkeypatch):
+    import httpx
+
+    from app import supabase_admin
+
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, request.headers["apikey"], request.headers["authorization"]))
+        return httpx.Response(200, json={})
+
+    client = supabase_admin.admin_client(url=SUPABASE, secret_key="sb_secret_x", transport=httpx.MockTransport(handler))
+    assert supabase_admin.delete_auth_user("u-1", client=client) is True
+    assert seen == [("DELETE", "/auth/v1/admin/users/u-1", "sb_secret_x", "Bearer sb_secret_x")]
+
+    gone = supabase_admin.admin_client(url=SUPABASE, secret_key="k",
+                                       transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    assert supabase_admin.delete_auth_user("u-1", client=gone) is True  # already gone counts
+    broken = supabase_admin.admin_client(url=SUPABASE, secret_key="k",
+                                         transport=httpx.MockTransport(lambda r: httpx.Response(500, text="boom")))
+    assert supabase_admin.delete_auth_user("u-1", client=broken) is False

@@ -1,14 +1,17 @@
 """
-TestSphere-AI — Authentication (Firebase Authentication).
+TestSphere-AI — Authentication (Supabase Auth).
 
-The dashboard signs users in with Firebase (email/password or Google) and
-sends the Firebase ID token as ``Authorization: Bearer <token>``.  The
-``get_current_user`` dependency verifies it with firebase-admin.
+The dashboard signs users in with Supabase Auth (email/password, Google or
+GitHub) and sends the session's access token (a JWT) as
+``Authorization: Bearer <token>``.  The ``get_current_user`` dependency
+verifies its signature against the project's public signing keys (JWKS at
+``SUPABASE_URL/auth/v1/.well-known/jwks.json``), its audience and issuer: no
+secret is needed to check a sign-in.
 
 With ``AUTH_REQUIRED=false`` (local development, tests) every request runs as
 one local user and data is not partitioned.
 
-Agents (the MCP server, scripts) that cannot renew an hour-long ID token
+Agents (the MCP server, scripts) that cannot renew an hour-long access token
 send a personal API token instead (``tsk_...``, made in Profile).  Only its
 SHA-256 hash is stored; it acts as the user who made it until revoked.
 
@@ -32,7 +35,6 @@ from typing import Any
 from fastapi import Header, HTTPException, status
 
 from app.config import settings
-from app.database.store import StoreUnavailableError, firebase_app
 
 logger = logging.getLogger("testsphere.auth")
 
@@ -90,14 +92,48 @@ def _user_for_api_token(token: str) -> User:
                 provider="api_token")
 
 
-def verify_token(token: str) -> dict[str, Any]:
-    """Decoded claims of a valid Firebase ID token (raises on anything else)."""
-    from firebase_admin import auth
+class AuthUnavailableError(RuntimeError):
+    """Sign-in cannot be checked on this server (misconfiguration or Supabase unreachable)."""
 
-    app = firebase_app(settings.FIREBASE_CREDENTIALS or None, settings.FIREBASE_PROJECT_ID or None)
-    # A little clock skew tolerance: a host clock a few seconds behind Google's
-    # otherwise rejects brand-new tokens as "used too early".
-    return auth.verify_id_token(token, app=app, clock_skew_seconds=30)
+
+_jwks_client: Any = None
+_jwks_lock = threading.Lock()
+
+
+def _jwks() -> Any:
+    """The project's signing keys, fetched once and cached (re-fetched for an unknown key id)."""
+    global _jwks_client
+    if not settings.SUPABASE_URL:
+        raise AuthUnavailableError("SUPABASE_URL is not set, so sign-ins cannot be checked.")
+    with _jwks_lock:
+        if _jwks_client is None:
+            from jwt import PyJWKClient
+
+            _jwks_client = PyJWKClient(f"{settings.SUPABASE_URL}/auth/v1/.well-known/jwks.json",
+                                       cache_keys=True, lifespan=3600, timeout=10)
+        return _jwks_client
+
+
+def reset_jwks_cache() -> None:
+    """Forget the cached signing keys (tests, or after SUPABASE_URL changes)."""
+    global _jwks_client
+    with _jwks_lock:
+        _jwks_client = None
+
+
+def verify_token(token: str) -> dict[str, Any]:
+    """Decoded claims of a valid Supabase access token (raises on anything else)."""
+    import jwt
+
+    try:
+        signing_key = _jwks().get_signing_key_from_jwt(token)
+    except jwt.PyJWKClientConnectionError as exc:
+        raise AuthUnavailableError(f"Supabase's signing keys could not be fetched ({exc}).") from exc
+    # A little clock skew tolerance: a host clock a few seconds behind
+    # otherwise rejects brand-new tokens as "not yet valid".
+    return jwt.decode(token, signing_key.key, algorithms=["ES256", "RS256", "EdDSA"],
+                      audience="authenticated", issuer=f"{settings.SUPABASE_URL}/auth/v1", leeway=30,
+                      options={"require": ["exp", "sub", "aud", "iss"]})
 
 
 def get_current_user(authorization: str | None = Header(None)) -> User:
@@ -115,30 +151,34 @@ def get_current_user(authorization: str | None = Header(None)) -> User:
         return _user_for_api_token(token.strip())
     try:
         claims = verify_token(token.strip())
-    except StoreUnavailableError as exc:
-        # Server-side Firebase misconfiguration, not the user's fault
+    except AuthUnavailableError as exc:
+        # Server-side misconfiguration or outage, not the user's fault
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail=f"Sign-in is unavailable on this server: {exc}") from exc
     except Exception as exc:
         reason = (str(exc).splitlines() or [repr(exc)])[0][:200]
-        logger.info("Rejected ID token: %s", reason)  # nosemgrep: python-logger-credential-disclosure - Firebase's reason, never the token
+        logger.info("Rejected access token: %s", reason)  # nosemgrep: python-logger-credential-disclosure - the library's reason, never the token
         detail = "Your session has expired or is invalid. Sign in again."
-        if "audience" in reason.lower() or "aud" in reason.lower().split():
-            # The dashboard's Firebase project differs from the backend's credentials
-            detail = (f"This server checks sign-ins for Firebase project '{settings.FIREBASE_PROJECT_ID}', but your "
-                      "token is from another project. Make FIREBASE_WEB_API_KEY and FIREBASE_CREDENTIALS come from "
-                      "the same Firebase project.")
+        if "issuer" in reason.lower() or "unable to find a signing key" in reason.lower():
+            # The dashboard signed in to a different Supabase project
+            detail = (f"This server checks sign-ins for the Supabase project at {settings.SUPABASE_URL}, but your "
+                      "session is from another project. Make the dashboard and the server use the same SUPABASE_URL.")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=detail,
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+    if claims.get("is_anonymous"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Guest sessions are not accepted. Sign in with an account.",
+                            headers={"WWW-Authenticate": "Bearer"})
+    meta = claims.get("user_metadata") or {}
     return User(
-        uid=claims["uid"],
-        email=claims.get("email"),
-        name=claims.get("name"),
-        picture=claims.get("picture"),
-        provider=(claims.get("firebase") or {}).get("sign_in_provider"),
+        uid=str(claims["sub"]),
+        email=claims.get("email") or None,
+        name=meta.get("full_name") or meta.get("name") or meta.get("user_name") or None,
+        picture=meta.get("avatar_url") or meta.get("picture") or None,
+        provider=(claims.get("app_metadata") or {}).get("provider"),
     )
 
 

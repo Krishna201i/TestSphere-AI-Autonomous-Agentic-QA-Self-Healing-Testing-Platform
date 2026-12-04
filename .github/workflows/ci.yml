@@ -71,7 +71,7 @@ jobs:
 
       # In parallel on every core (pytest-xdist); a file's tests stay on one
       # worker, so module-scoped fixtures (the e2e server) start once. The
-      # Firestore and PostgreSQL contract tests skip here and run in "contracts".
+      # PostgreSQL contract tests skip here and run in "contracts".
       # Coverage below pyproject.toml's fail_under fails the step (M7)
       - name: Tests
         run: python -m pytest -q -n auto --dist loadfile --cov --cov-report=xml --cov-report=term:skip-covered
@@ -94,11 +94,12 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
-  # The store's contract tests (incl. update_if transactions) against the
-  # official Firestore emulator, and the database-input tests against a real
-  # PostgreSQL. No browser needed, so a plain runner
+  # Against a real PostgreSQL 17 (the version Supabase runs): the document
+  # store's contract tests (incl. concurrent inserts and update_if)
+  # and the database-input tests.
+  # No browser needed, so a plain runner
   contracts:
-    name: Backend (Firestore and PostgreSQL contracts)
+    name: Backend (PostgreSQL contracts)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -115,25 +116,21 @@ jobs:
             backend/requirements.txt
             backend/requirements-dev.txt
 
-      - name: Start the Firestore emulator and PostgreSQL
+      - name: Start PostgreSQL
         run: |
-          docker run -d --name firestore -p 8080:8080 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
-            gcloud emulators firestore start --host-port=0.0.0.0:8080
-          docker run -d --name postgres -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=shop -p 5432:5432 postgres:16-alpine
+          docker run -d --name postgres -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=shop -p 5432:5432 postgres:17-alpine
 
-      # Installs while the containers start
+      # Installs while the container starts
       - name: Install locked dependencies
         run: |
           pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 
-      - name: Wait for both
+      - name: Wait for PostgreSQL
         run: |
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8080/ && break; sleep 2; done
           for i in $(seq 1 30); do docker exec postgres pg_isready -U postgres && break; sleep 1; done
 
       - name: Contract tests
         env:
-          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8080
           TEST_POSTGRES_URL: postgresql://postgres:ci@127.0.0.1:5432/shop
         run: python -m pytest -q tests/app/test_store.py tests/app/test_dbsource.py
 

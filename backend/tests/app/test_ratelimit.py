@@ -10,7 +10,7 @@ from app import auth
 from app.config import settings
 from app.main import app
 
-TOKENS = {"token-alice": {"uid": "alice"}, "token-bob": {"uid": "bob"}}
+TOKENS = {"token-alice": {"sub": "alice"}, "token-bob": {"sub": "bob"}}
 
 
 @pytest.fixture

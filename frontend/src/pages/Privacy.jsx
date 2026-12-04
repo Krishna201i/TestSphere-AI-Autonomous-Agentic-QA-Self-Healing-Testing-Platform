@@ -32,13 +32,13 @@ export function PrivacyNotice() {
         <h3>Your work</h3>
         <p>Projects, target URLs, test cases and their results, runs, security findings, the summary of your repository and the audit trail of what you did. Only you can see them.</p>
         <h3>What we do not store</h3>
-        <p>Your password (Firebase Authentication handles it), and nothing from the sites you test beyond what the results need.</p>
+        <p>Your password (Supabase Auth keeps only a one-way hash of it), and nothing from the sites you test beyond what the results need.</p>
       </section>
 
       <section id="where" aria-labelledby="where-h">
         <h2 id="where-h">Where it goes</h2>
         <h3>Storage</h3>
-        <p>Google Firebase (Authentication and Cloud Firestore), encrypted at rest and in transit.</p>
+        <p>Supabase (Authentication, a PostgreSQL database and file storage for screenshots), encrypted at rest and in transit.</p>
         <h3>AI processing</h3>
         <p>{facts ? AI_PROCESSING[facts.ai_processing] || AI_PROCESSING.none : 'Loading…'}</p>
         {facts?.error_reporting && (

@@ -3,7 +3,7 @@
 # The dashboard proxies /api to the backend, so the browser sees one origin.
 # Settings come from .env (cp .env.example .env); the defaults below run
 # offline: local JSON database, sign-in off, mock AI model.
-# Production (EC2, HTTPS, worker, Firestore): deploy/aws-ec2/docker-compose.yml
+# Production (EC2, HTTPS, worker, Supabase): deploy/aws-ec2/docker-compose.yml
 
 services:
   backend:

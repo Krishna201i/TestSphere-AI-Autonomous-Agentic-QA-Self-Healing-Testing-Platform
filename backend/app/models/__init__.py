@@ -1,7 +1,7 @@
 """
 TestSphere-AI — Data model names.
 
-Entities are documents in these store collections (Firestore in production):
+Entities are documents in these store collections (Supabase PostgreSQL in production):
 
     projects            name, description
     applications        project_id, name, base_url, description

@@ -20,7 +20,7 @@ for _name in [n for n in os.environ if n.startswith("LLM_")]:
     del os.environ[_name]
 
 # Keep agent healing memory in-process and storage in memory, so tests never
-# touch the dev database or Firestore.
+# touch the dev database or Supabase.
 os.environ.setdefault("AGENT_MEMORY_BACKEND", "memory")
 os.environ.setdefault("DATABASE_BACKEND", "memory")
 # Single local user (auth tests turn sign-in on explicitly); no background scheduler.

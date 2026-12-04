@@ -2,8 +2,9 @@
 Contract tests for every ``Store`` backend.
 
 The same behaviour is required of MemoryStore, LocalStore (JSON file) and
-FirestoreStore.  Firestore runs only when the official emulator is available
-(``FIRESTORE_EMULATOR_HOST`` set, e.g. via ``firebase emulators:exec``).
+PostgresStore.  PostgreSQL runs only when a database is available
+(``TEST_POSTGRES_URL``, e.g. postgresql://postgres:ci@127.0.0.1:5432/shop; CI
+starts one).  Its tables are created there and emptied around every test.
 """
 
 import json
@@ -14,19 +15,27 @@ from pathlib import Path
 
 import pytest
 
-import app.database.store as store_module
 from app.database.store import (
-    FirestoreStore,
     LocalStore,
     MemoryStore,
+    PostgresStore,
     Record,
     StoreUnavailableError,
-    _service_account_source,
     create_store,
-    describe_firestore_error,
+    describe_postgres_error,
 )
 
-BACKENDS = ["memory", "local", "firestore"]
+BACKENDS = ["memory", "local", "postgres"]
+
+
+def _postgres_store() -> PostgresStore:
+    url = os.getenv("TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("No PostgreSQL to test against (set TEST_POSTGRES_URL)")
+    s = PostgresStore(url, max_size=10)
+    s.ensure_schema()
+    s.clear()
+    return s
 
 
 @pytest.fixture(params=BACKENDS)
@@ -36,12 +45,10 @@ def store(request, tmp_path: Path):
     elif request.param == "local":
         yield LocalStore(tmp_path / "db.json")
     else:
-        if not os.getenv("FIRESTORE_EMULATOR_HOST"):
-            pytest.skip("Firestore emulator not running (set FIRESTORE_EMULATOR_HOST)")
-        s = FirestoreStore.from_settings(None, "demo-testsphere")
-        s.clear()
+        s = _postgres_store()
         yield s
         s.clear()
+        s.close()
 
 
 # ── Contract ──────────────────────────────────────────────────
@@ -157,54 +164,46 @@ def test_memory_store_is_thread_safe() -> None:
 
 def test_unknown_backend_is_reported() -> None:
     with pytest.raises(StoreUnavailableError, match="Unknown DATABASE_BACKEND"):
-        create_store("mongodb", local_path="x", credentials=None, project_id=None)
+        create_store("mongodb", local_path="x")
+
+
+def test_firestore_is_refused_with_the_way_forward() -> None:
+    with pytest.raises(StoreUnavailableError, match="no longer supported.*DATABASE_URL"):
+        create_store("firestore", local_path="x")
+
+
+def test_the_schema_in_the_code_is_schema_sql() -> None:
+    from pathlib import Path
+
+    from app.database import store
+
+    # ensure_schema() runs store.SCHEMA; schema.sql is what gets applied by hand
+    assert store.SCHEMA == (Path(store.__file__).with_name("schema.sql")).read_text(encoding="utf-8")
+
+
+def test_postgres_without_a_url_says_what_to_set() -> None:
+    with pytest.raises(StoreUnavailableError, match="DATABASE_URL is empty"):
+        create_store("postgres", local_path="x", database_url=None)
 
 
 @pytest.mark.parametrize(("error", "expected"), [
-    ("DefaultCredentialsError: Your default credentials were not found", "FIREBASE_CREDENTIALS"),
-    ("ValueError: Invalid service account certificate", "valid service-account JSON"),
-    ('ValueError: Failed to initialize a certificate credential. Caused by: "Service account info was not in the expected format"', "valid service-account JSON"),
-    ("JSONDecodeError: Expecting property name enclosed in double quotes", "valid service-account JSON"),
-    ("FileNotFoundError: [Errno 2] No such file or directory: 'key.json'", "does not exist"),
-    ("NotFound: 404 The database (default) does not exist for project x", "Create database"),
-    ("PermissionDenied: 403 Cloud Firestore API has not been used in project x", "API is disabled"),
-    ("PermissionDenied: 403 Missing or insufficient permissions.", "lacks Firestore access"),
-    ("RefreshError: invalid_grant: Invalid JWT Signature.", "rejected the credentials"),
-    ("DeadlineExceeded: 504 Deadline Exceeded", "did not respond"),
-    ("ResourceExhausted: 429 Quota exceeded.", "daily quota"),
-    ("PermissionDenied: 403 The firestore.googleapis.com API requires a quota project, which is not set by default.",
-     "lacks Firestore access"),
-    ("PermissionDenied: 403 Cloud Firestore API has not been used in project 842917365012", "API is disabled"),
+    ('OperationalError: connection failed: FATAL:  password authentication failed for user "postgres"', "password"),
+    ("OperationalError: FATAL:  Tenant or user not found", "postgres.<project-ref>"),
+    ("OperationalError: connection to server at \"2406:da1c::1\", port 5432 failed: Network is unreachable",
+     "Session pooler"),
+    ("OperationalError: could not translate host name \"db.nope.supabase.co\" to address", "does not exist"),
+    ("OperationalError: FATAL:  (EMAXCONNSESSION) MaxClientsInSessionMode: max clients reached", "DB_POOL_MAX"),
+    ('UndefinedTable: relation "public.documents" does not exist', "schema.sql"),
+    ("PoolTimeout: couldn't get a connection after 15.00 sec", "did not respond"),
+    ("ProgrammingError: invalid dsn: missing \"=\" after \"nonsense\"", "not a valid PostgreSQL connection string"),
 ])
-def test_firestore_errors_are_explained(error: str, expected: str) -> None:
-    assert expected in describe_firestore_error(Exception(error))
+def test_postgres_errors_are_explained(error: str, expected: str) -> None:
+    assert expected in describe_postgres_error(Exception(error))
 
 
-def test_firestore_bad_credentials_raise_store_error(monkeypatch) -> None:
-    monkeypatch.delenv("FIRESTORE_EMULATOR_HOST", raising=False)
-    import firebase_admin
-    try:
-        firebase_admin.delete_app(firebase_admin.get_app("testsphere"))
-    except ValueError:
-        pass
-    with pytest.raises(StoreUnavailableError, match="service-account"):
-        FirestoreStore.from_settings('{"type": "service_account", "project_id": "x"}', None)
-
-
-def test_service_account_json_is_parsed_even_when_quoted() -> None:
-    assert _service_account_source("'{\"project_id\": \"p\"}'") == {"project_id": "p"}
-
-
-def test_missing_key_file_falls_back_to_secret_files(tmp_path: Path, monkeypatch) -> None:
-    (tmp_path / "key.json").write_text("{}")
-    monkeypatch.setattr(store_module, "SECRET_FILES_DIR", tmp_path)
-    assert _service_account_source("C:/Users/me/key.json") == str(tmp_path / "key.json")
-
-
-def test_missing_key_file_names_the_file(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(store_module, "SECRET_FILES_DIR", tmp_path)
-    with pytest.raises(StoreUnavailableError, match=r"\(key\.json\)"):
-        _service_account_source("serviceAccount/key.json")
+def test_postgres_error_messages_never_repeat_the_url() -> None:
+    secret = "postgresql://postgres.ref:hunter2@aws-0.pooler.supabase.com:5432/postgres"
+    assert "hunter2" not in describe_postgres_error(Exception(f"invalid dsn: {secret}"))
 
 
 def test_update_if_applies_only_while_the_field_is_unchanged(store) -> None:
@@ -237,33 +236,6 @@ def test_concurrent_inserts_get_unique_ids_in_every_collection(store) -> None:
         t.join()
     for collection, got in ids.items():
         assert sorted(got) == list(range(1, 11)), collection
-
-
-@pytest.fixture
-def firestore_store():
-    if not os.getenv("FIRESTORE_EMULATOR_HOST"):
-        pytest.skip("Firestore emulator not running (set FIRESTORE_EMULATOR_HOST)")
-    s = FirestoreStore.from_settings(None, "demo-testsphere")
-    s.clear()
-    yield s
-    s.clear()
-
-
-def test_firestore_ids_continue_from_the_legacy_shared_counter(firestore_store) -> None:
-    # Older versions kept every collection's counter in one _meta/counters document
-    firestore_store._db.collection("_meta").document("counters").set({"projects": 41, "audit_events": 7})
-    assert firestore_store.insert("projects", name="P").id == 42
-    assert firestore_store.insert("projects", name="Q").id == 43
-    assert firestore_store.insert("audit_events", message="m").id == 8
-    assert firestore_store.insert("applications", name="A").id == 1  # never counted before
-
-
-def test_firestore_insert_never_overwrites_an_existing_document(firestore_store) -> None:
-    # An id handed out twice (an older process on the legacy counter) must not clobber data
-    firestore_store._db.collection("projects").document("1").set({"id": 1, "name": "keep me"})
-    row = firestore_store.insert("projects", name="new")
-    assert row.id == 2
-    assert firestore_store.get("projects", 1)["name"] == "keep me"
 
 
 def test_concurrent_update_if_has_exactly_one_winner(store) -> None:
@@ -310,59 +282,61 @@ def test_filtered_newest_first_with_limit(store) -> None:
     assert [r["n"] for r in newest] == [10, 8, 6]
 
 
-def test_firestore_falls_back_when_the_composite_index_is_missing(caplog) -> None:
-    """Production Firestore refuses filtered + ordered + limited queries without an
-    index; the store must still answer (sorting itself) and say how to fix it."""
-
-    class Snap:
-        def __init__(self, doc):
-            self._doc = doc
-
-        def to_dict(self):
-            return dict(self._doc)
-
-    class Query:
-        def __init__(self, docs, ordered=False):
-            self.docs, self.ordered = docs, ordered
-
-        def where(self, filter):  # noqa: A002 - Firestore's keyword
-            return Query([d for d in self.docs if d.get(filter.field_path) == filter.value])
-
-        def order_by(self, *a, **k):
-            return Query(self.docs, ordered=True)
-
-        def limit(self, n):
-            return self
-
-        def stream(self):
-            if self.ordered:
-                raise Exception("400 The query requires an index. You can create it here: "
-                                "https://console.firebase.google.com/project/x/firestore/indexes?create_composite=abc")
-            return [Snap(d) for d in self.docs]
-
-    class Db:
-        def collection(self, name):
-            return Query([{"id": n, "owner_uid": "u1"} for n in (2, 10, 9)])
-
-    store = FirestoreStore(Db())
-    with caplog.at_level("WARNING"):
-        rows = store.find("test_executions", order_by="id", descending=True, limit=2, owner_uid="u1")
-    assert [r["id"] for r in rows] == [10, 9]
-    assert "firebase deploy --only firestore:indexes" in caplog.text
-    assert "create_composite=abc" in caplog.text
+# ── PostgreSQL specifics (TEST_POSTGRES_URL) ──────────────────
 
 
-def test_the_firebase_project_id_comes_from_every_credential_form_the_store_reads(monkeypatch, tmp_path):
-    from app import config
+@pytest.fixture
+def pg():
+    s = _postgres_store()
+    yield s
+    s.clear()
+    s.close()
 
-    monkeypatch.delenv("FIREBASE_PROJECT_ID", raising=False)
-    monkeypatch.setenv("FIREBASE_CREDENTIALS", "'{\"type\": \"service_account\", \"project_id\": \"demo-proj\"}'")
-    assert config._default_firebase_project_id() == "demo-proj"
 
-    (tmp_path / "key.json").write_text('{"project_id": "from-secret-file"}', encoding="utf-8")
-    monkeypatch.setattr(config, "SECRET_FILES_DIR", tmp_path)
-    monkeypatch.setenv("FIREBASE_CREDENTIALS", "key.json")  # a Render Secret File given by name
-    assert config._default_firebase_project_id() == "from-secret-file"
+def test_postgres_filters_match_nested_values_exactly(pg) -> None:
+    pg.insert("projects", name="a", tags=["x"], settings={"k": 1})
+    pg.insert("projects", name="b", tags="x")
+    assert [r.name for r in pg.find("projects", tags="x")] == ["b"]  # an array holding "x" is not "x"
+    assert [r.name for r in pg.find("projects", tags=["x"])] == ["a"]
+    assert [r.name for r in pg.find("projects", settings={"k": 1})] == ["a"]
+    assert pg.count("projects", tags=["x"]) == 1
 
-    monkeypatch.setenv("FIREBASE_CREDENTIALS", "missing.json")
-    assert config._default_firebase_project_id() == ""
+
+def test_postgres_orders_by_a_field_like_the_memory_store(pg) -> None:
+    mem = MemoryStore()
+    for rank in (3, None, 1, 2, None):
+        pg.insert("projects", rank=rank)
+        mem.insert("projects", rank=rank)
+    for descending in (False, True):
+        assert ([r.id for r in pg.find("projects", order_by="rank", descending=descending)]
+                == [r.id for r in mem.find("projects", order_by="rank", descending=descending)])
+
+
+def test_postgres_ids_continue_after_a_migration_sets_the_counter(pg) -> None:
+    pg._run("insert into public.documents (collection, id, doc) values ('projects', 41, '{\"id\": 41}')")
+    pg._run("insert into public.document_counters (collection, last_id) values ('projects', 41)")
+    assert pg.insert("projects", name="next").id == 42
+
+
+def test_postgres_delete_where_returns_what_it_removed(pg) -> None:
+    for owner in ("u1", "u2", "u1"):
+        pg.insert("api_tokens", owner_uid=owner)
+    assert [r.id for r in pg.delete_where("api_tokens", owner_uid="u1")] == [1, 3]
+    assert [r.owner_uid for r in pg.find("api_tokens")] == ["u2"]
+
+
+def test_postgres_keeps_nested_datetimes_as_iso_strings(pg) -> None:
+    from datetime import UTC, datetime
+
+    row = pg.insert("pipeline_runs", stages={"started": datetime(2026, 12, 5, 1, 2, 3, tzinfo=UTC)})
+    assert pg.get("pipeline_runs", row.id).stages == {"started": "2026-12-05T01:02:03+00:00"}
+
+
+def test_postgres_unreachable_database_raises_store_error() -> None:
+    s = PostgresStore("postgresql://nobody:x@127.0.0.1:1/none?connect_timeout=1", max_size=1)
+    s._pool.timeout = 2
+    try:
+        with pytest.raises(StoreUnavailableError):
+            s.ping()
+    finally:
+        s.close()

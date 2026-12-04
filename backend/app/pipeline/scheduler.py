@@ -36,7 +36,7 @@ def _parse(value: str | None) -> datetime | None:
 
 def due_projects(db: Store, now: datetime) -> list:
     # Only projects whose next run time has passed are read: a tick every minute must not
-    # read every project (each read counts against the Firestore quota)
+    # read every project (each read is a database round trip)
     return [
         p for p in db.find_at_most(PROJECTS, "next_run_at", now.isoformat())
         if p.get("schedule_minutes")
