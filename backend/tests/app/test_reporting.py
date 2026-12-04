@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from agents.analyzer.analyzer import FailureAnalyzerAgent, engine_expected_actual
 from agents.analyzer.schemas import FailureContext
 from agents.memory.in_memory_store import InMemoryStore
@@ -303,3 +305,23 @@ def test_what_to_do_next_comes_from_the_run_and_reads_the_same_on_the_page_and_i
     assert "Most common cause: Check did not hold (1)" in recs[0]["detail"]
     assert [r["title"] for r in recommendations({"tests": [{"status": "PASSED"}]})] == ["Nothing to fix"]
     assert recommendations({"tests": []}) == []  # a run with no tests has nothing to say yet
+
+
+@pytest.mark.parametrize(("run", "title"), [
+    ({"tests": [{"status": "FAILED"}]}, "Fix 1 failing test"),
+    ({"regressions": [{}, {}]}, "Look at 2 regressions first"),
+    ({"security_findings": [{"tier": "proven"}]}, "Fix 1 proven security issue"),
+    ({"tests": [{"status": "PASSED", "healed": True}]}, "Update 1 self-healed locator"),
+    ({"tests": [{"status": "PASSED", "flaky": True}]}, "Stabilise 1 flaky test"),
+    ({"tests": [{"status": "FAILED", "quarantined": True}]}, "Review 1 quarantined failure"),
+    ({"security_findings": [{"tier": "hardening"}]}, "Add 1 missing defence"),
+    ({"analysis": {"pages": [{"url": "u", "latency_ms": 1501, "lang": "en"}]}}, "Speed up 1 slow page"),
+    ({"analysis": {"start": {"images_without_alt": 3, "lang": "en"}}}, "Describe 3 images with alt text"),
+    ({"analysis": {"start": {"url": "u"}}}, "Declare the language of 1 page"),
+    ({"summary": {"render_only": 2}}, "Strengthen 2 tests that only check a page opens"),
+])
+def test_each_recommendation_rule_fires_on_its_own_evidence(run, title):
+    from app.reporting.document import RULES, recommendations
+
+    assert [r["title"] for r in recommendations(run)] == [title]
+    assert sum(rule(run) is not None for rule in RULES) == 1

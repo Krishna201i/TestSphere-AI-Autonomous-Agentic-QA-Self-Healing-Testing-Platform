@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
 from typing import Any
@@ -230,113 +231,180 @@ def _steps_html(steps: list[dict[str, Any]]) -> str:
     return "".join(out)
 
 
+Rec = tuple[str, str, str]  # (level: "bad" | "warn" | "ok", title, detail)
+
+
+def _pages(run: dict[str, Any]) -> list[dict[str, Any]]:
+    analysis = run.get("analysis") or {}
+    return [p for p in [analysis.get("start"), *(analysis.get("pages") or [])] if p]
+
+
+def _tier(run: dict[str, Any], tier: str) -> list[dict[str, Any]]:
+    return [f for f in run.get("security_findings") or [] if f.get("tier") == tier]
+
+
+def _failing(run: dict[str, Any]) -> Rec | None:
+    failing = [t for t in run.get("tests") or [] if t.get("status") == "FAILED" and not t.get("quarantined")]
+    if not failing:
+        return None
+    causes = Counter((t.get("diagnosis") or {}).get("label") for t in failing if t.get("diagnosis"))
+    top = f" Most common cause: {causes.most_common(1)[0][0]} ({causes.most_common(1)[0][1]})." if causes else ""
+    return ("bad", f"Fix {plural(len(failing), 'failing test')}",
+            "They fail the run. Each one comes with its diagnosis, failing step and screenshot." + top)
+
+
+def _regressions(run: dict[str, Any]) -> Rec | None:
+    if regressions := run.get("regressions") or []:
+        return ("bad", f"Look at {plural(len(regressions), 'regression')} first",
+                "These passed in the previous run and fail now: the most likely sign of a change that broke something.")
+    return None
+
+
+def _proven(run: dict[str, Any]) -> Rec | None:
+    if proven := _tier(run, "proven"):
+        return ("bad", f"Fix {plural(len(proven), 'proven security issue')}",
+                "The scan showed the harm itself. The security findings hold the evidence and the recommended fix.")
+    return None
+
+
+def _healed(run: dict[str, Any]) -> Rec | None:
+    if healed := [t for t in run.get("tests") or [] if t.get("healed")]:
+        return ("warn", f"Update {plural(len(healed), 'self-healed locator')}",
+                "The tests passed only because a broken locator was repaired during the run. Review each heal; "
+                "approving it keeps the next run fast and certain.")
+    return None
+
+
+def _flaky(run: dict[str, Any]) -> Rec | None:
+    if flaky := [t for t in run.get("tests") or [] if t.get("flaky")]:
+        return ("warn", f"Stabilise {plural(len(flaky), 'flaky test')}",
+                "Their result keeps changing between runs: usually timing (content that loads late) or shared state.")
+    return None
+
+
+def _quarantined(run: dict[str, Any]) -> Rec | None:
+    if quarantined := [t for t in run.get("tests") or [] if t.get("status") == "FAILED" and t.get("quarantined")]:
+        return ("warn", f"Review {plural(len(quarantined), 'quarantined failure')}",
+                "They do not fail the run. Either the app has a problem the test found, or the test assumes too much; "
+                "fix one or the other, then release the test from quarantine.")
+    return None
+
+
+def _hardening(run: dict[str, Any]) -> Rec | None:
+    if hardening := _tier(run, "hardening"):
+        return ("warn", f"Add {plural(len(hardening), 'missing defence')}",
+                "Missing security headers or cookie flags: no harm was shown, but each is a cheap layer of protection.")
+    return None
+
+
+def _slow_pages(run: dict[str, Any]) -> Rec | None:
+    if slow := [p for p in _pages(run) if (p.get("latency_ms") or 0) > 1500]:
+        return ("warn", f"Speed up {plural(len(slow), 'slow page')}",
+                "First response over 1.5 s: " + ", ".join(f"{p.get('url')} ({p.get('latency_ms')} ms)" for p in slow[:4]))
+    return None
+
+
+def _images_without_alt(run: dict[str, Any]) -> Rec | None:
+    if no_alt := sum(p.get("images_without_alt") or 0 for p in _pages(run)):
+        return ("warn", f"Describe {plural(no_alt, 'image')} with alt text",
+                "Screen-reader users hear nothing (or the file name) for these images.")
+    return None
+
+
+def _pages_without_lang(run: dict[str, Any]) -> Rec | None:
+    if no_lang := [p.get("url") for p in _pages(run) if not p.get("lang")]:
+        return ("warn", f"Declare the language of {plural(len(no_lang), 'page')}",
+                "Add lang=\"…\" to <html> so screen readers use the right voice: " + ", ".join(map(str, no_lang[:4])))
+    return None
+
+
+def _render_only(run: dict[str, Any]) -> Rec | None:
+    if n := (run.get("summary") or {}).get("render_only"):
+        return ("warn", f"Strengthen {plural(n, 'test')} that only {'checks' if n == 1 else 'check'} a page opens",
+                "A test that cannot fail when its page breaks proves little. Add a check of what the page shows or does.")
+    return None
+
+
+# Most urgent first: the order of this list is the order the run page and the report show
+RULES = (_failing, _regressions, _proven, _healed, _flaky, _quarantined, _hardening,
+         _slow_pages, _images_without_alt, _pages_without_lang, _render_only)
+
+
 def recommendations(run: dict[str, Any]) -> list[dict[str, str]]:
     """What to do next, most urgent first, worked out from the run's own results:
     ``{"level": "bad" | "warn" | "ok", "title", "detail"}``.  The run page and the
     report both show this list."""
-    tests = run.get("tests") or []
-    findings = run.get("security_findings")
-    recs: list[tuple[str, str, str]] = []
-    failing = [t for t in tests if t.get("status") == "FAILED" and not t.get("quarantined")]
-    if failing:
-        causes = Counter((t.get("diagnosis") or {}).get("label") for t in failing if t.get("diagnosis"))
-        top = f" Most common cause: {causes.most_common(1)[0][0]} ({causes.most_common(1)[0][1]})." if causes else ""
-        recs.append(("bad", f"Fix {plural(len(failing), 'failing test')}",
-                     "They fail the run. Each one comes with its diagnosis, failing step and screenshot." + top))
-    regressions = run.get("regressions") or []
-    if regressions:
-        recs.append(("bad", f"Look at {plural(len(regressions), 'regression')} first",
-                     "These passed in the previous run and fail now: the most likely sign of a change that broke something."))
-    proven = [f for f in findings or [] if f.get("tier") == "proven"]
-    if proven:
-        recs.append(("bad", f"Fix {plural(len(proven), 'proven security issue')}",
-                     "The scan showed the harm itself. The security findings hold the evidence and the recommended fix."))
-    healed = [t for t in tests if t.get("healed")]
-    if healed:
-        recs.append(("warn", f"Update {plural(len(healed), 'self-healed locator')}",
-                     "The tests passed only because a broken locator was repaired during the run. Review each heal; "
-                     "approving it keeps the next run fast and certain."))
-    flaky = [t for t in tests if t.get("flaky")]
-    if flaky:
-        recs.append(("warn", f"Stabilise {plural(len(flaky), 'flaky test')}",
-                     "Their result keeps changing between runs: usually timing (content that loads late) or shared state."))
-    quarantined = [t for t in tests if t.get("status") == "FAILED" and t.get("quarantined")]
-    if quarantined:
-        recs.append(("warn", f"Review {plural(len(quarantined), 'quarantined failure')}",
-                     "They do not fail the run. Either the app has a problem the test found, or the test assumes too much; "
-                     "fix one or the other, then release the test from quarantine."))
-    hardening = [f for f in findings or [] if f.get("tier") == "hardening"]
-    if hardening:
-        recs.append(("warn", f"Add {plural(len(hardening), 'missing defence')}",
-                     "Missing security headers or cookie flags: no harm was shown, but each is a cheap layer of protection."))
-    analysis = run.get("analysis") or {}
-    pages = [p for p in [analysis.get("start"), *(analysis.get("pages") or [])] if p]
-    slow = [p for p in pages if (p.get("latency_ms") or 0) > 1500]
-    if slow:
-        recs.append(("warn", f"Speed up {plural(len(slow), 'slow page')}",
-                     "First response over 1.5 s: " + ", ".join(f"{p.get('url')} ({p.get('latency_ms')} ms)" for p in slow[:4])))
-    no_alt = sum(p.get("images_without_alt") or 0 for p in pages)
-    if no_alt:
-        recs.append(("warn", f"Describe {plural(no_alt, 'image')} with alt text",
-                     "Screen-reader users hear nothing (or the file name) for these images."))
-    no_lang = [p.get("url") for p in pages if not p.get("lang")]
-    if no_lang:
-        recs.append(("warn", f"Declare the language of {plural(len(no_lang), 'page')}",
-                     "Add lang=\"…\" to <html> so screen readers use the right voice: " + ", ".join(map(str, no_lang[:4]))))
-    s = run.get("summary") or {}
-    if s.get("render_only"):
-        recs.append(("warn", f"Strengthen {plural(s['render_only'], 'test')} that only {'checks' if s['render_only'] == 1 else 'check'} a page opens",
-                     "A test that cannot fail when its page breaks proves little. Add a check of what the page shows or does."))
-    if not recs and tests:
+    recs = [rec for rule in RULES if (rec := rule(run))]
+    if not recs and run.get("tests"):
         recs.append(("ok", "Nothing to fix",
                      "Every test that counts passed, nothing regressed and the scan proved no issue. Keep the schedule running."))
     return [{"level": level, "title": title, "detail": detail} for level, title, detail in recs]
 
 
-def render_html(report: dict[str, Any], *, generated_at: datetime | None = None, shared: bool = False) -> str:
+@dataclass(frozen=True)
+class _View:
+    """What every section of the report reads, worked out once."""
+    report: dict[str, Any]
+    run: dict[str, Any]
+    s: dict[str, Any]
+    tests: list[dict[str, Any]]
+    steps_of: dict[Any, list[dict[str, Any]]]
+    findings: list[dict[str, Any]] | None
+    pages: list[dict[str, Any]]
+    tally: dict[str, Any]
+
+
+def _view(report: dict[str, Any]) -> _View:
     run = report["run"]
-    s = run.get("summary") or {}
     tests = run.get("tests") or []
-    steps_of = report.get("steps") or {}
-    findings = run.get("security_findings")
+    return _View(report=report, run=run, s=run.get("summary") or {}, tests=tests, steps_of=report.get("steps") or {},
+                 findings=run.get("security_findings"), pages=_pages(run), tally=_tally(tests))
+
+
+def _cover(v: _View, shared: bool) -> str:
+    run, tally = v.run, v.tally
     analysis = run.get("analysis") or {}
     when = run.get("finished_at") or run.get("started_at") or run.get("created_at") or ""
-    generated = (generated_at or datetime.now(UTC)).strftime("%Y-%m-%d %H:%M UTC")
     status = str(run.get("status") or "")
     total_ms = _span_ms(run.get("started_at") or run.get("created_at"), run.get("finished_at"))
-    tally = _tally(tests)
-    out = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
-           f"<meta name='robots' content='noindex'><title>Run #{_e(run['id'])} · {_e(run.get('project_name'))} — TestSphere report</title>"
-           f"<style>{_CSS}</style></head><body><div class='wrap'>"]
-
-    # ── 1. Cover ──
     target = (analysis.get("start") or {}).get("url") or run.get("app_url") or ""
-    pages_count = len([p for p in [analysis.get("start"), *(analysis.get("pages") or [])] if p])
-    out.append("<section class='cover'>"
-               f"<div class='muted small'>TestSphere AI · quality report{' · shared read-only copy' if shared else ''}</div>"
-               f"<h1>Run #{_e(run['id'])} · {_e(run.get('project_name'))}</h1>"
-               f"<div><span class='badge {_e(status)}'>{_e(status.upper())}</span> "
-               f"<span class='muted'>{_e(tally['passed'])} of {_e(tally['total'])} tests passed ({_pct(tally['passed'], tally['total'])}%)</span></div>"
-               "<div class='meta'>"
-               f"<div><b>Target</b>{_e(target) or '—'}</div>"
-               f"<div><b>Trigger</b>{_e(run.get('trigger'))}{(' · ' + _e(run.get('trigger_detail'))) if run.get('trigger_detail') else ''}</div>"
-               f"<div><b>Started by</b>{_e(run.get('actor') or '—')}</div>"
-               f"<div><b>Finished</b>{_e(str(when)[:16].replace('T', ' '))} UTC</div>"
-               f"<div><b>Duration</b>{_e(_duration(total_ms)) or '—'}</div>"
-               f"<div><b>Pages analyzed</b>{pages_count or '—'}</div>"
-               "</div></section>")
+    return ("<section class='cover'>"
+            f"<div class='muted small'>TestSphere AI · quality report{' · shared read-only copy' if shared else ''}</div>"
+            f"<h1>Run #{_e(run['id'])} · {_e(run.get('project_name'))}</h1>"
+            f"<div><span class='badge {_e(status)}'>{_e(status.upper())}</span> "
+            f"<span class='muted'>{_e(tally['passed'])} of {_e(tally['total'])} tests passed ({_pct(tally['passed'], tally['total'])}%)</span></div>"
+            "<div class='meta'>"
+            f"<div><b>Target</b>{_e(target) or '—'}</div>"
+            f"<div><b>Trigger</b>{_e(run.get('trigger'))}{(' · ' + _e(run.get('trigger_detail'))) if run.get('trigger_detail') else ''}</div>"
+            f"<div><b>Started by</b>{_e(run.get('actor') or '—')}</div>"
+            f"<div><b>Finished</b>{_e(str(when)[:16].replace('T', ' '))} UTC</div>"
+            f"<div><b>Duration</b>{_e(_duration(total_ms)) or '—'}</div>"
+            f"<div><b>Pages analyzed</b>{len(v.pages) or '—'}</div>"
+            "</div></section>")
 
-    # Contents
-    sections = [("summary", "Executive summary"), ("recommendations", "Recommendations"), ("by-kind", "Results by kind of test"),
-                ("by-page", "Coverage by page"), ("pages", "Pages analyzed"), ("security", "Security findings"),
-                ("stages", "Pipeline stages"), ("changes", "Regressions, healing and flaky tests"),
-                ("failures", "Failures"), ("timing", "Timing"), ("tests", "Every test in detail"), ("method", "How to read this report")]
-    out.append("<h2>Contents</h2><ol class='toc'>" + "".join(f"<li><a href='#{k}'>{_e(v)}</a></li>" for k, v in sections) + "</ol>")
 
-    # ── 2. Executive summary ──
-    out.append("<h2 id='summary'>Executive summary</h2>")
-    narrative = s.get("narrative") or []
-    if narrative:
+_SECTIONS = [("summary", "Executive summary"), ("recommendations", "Recommendations"), ("by-kind", "Results by kind of test"),
+             ("by-page", "Coverage by page"), ("pages", "Pages analyzed"), ("security", "Security findings"),
+             ("stages", "Pipeline stages"), ("changes", "Regressions, healing and flaky tests"),
+             ("failures", "Failures"), ("timing", "Timing"), ("tests", "Every test in detail"), ("method", "How to read this report")]
+_CONTENTS = "<h2>Contents</h2><ol class='toc'>" + "".join(f"<li><a href='#{k}'>{_e(v)}</a></li>" for k, v in _SECTIONS) + "</ol>"
+
+
+def _unit_tests_line(unit: dict[str, Any]) -> str:
+    parts = [str(unit.get("status") or "")]
+    if unit.get("passed") is not None:
+        parts.append(f"{unit['passed']} passed")
+    if unit.get("failed"):
+        parts.append(f"{unit['failed']} failed")
+    if unit.get("framework"):
+        parts.append(str(unit["framework"]))
+    return f"<p class='small'><b>Repository unit tests:</b> {_e(' · '.join(parts))}</p>"
+
+
+def _summary(v: _View) -> str:
+    s, tally, run = v.s, v.tally, v.run
+    out = ["<h2 id='summary'>Executive summary</h2>"]
+    if narrative := s.get("narrative") or []:
         out.append("<div class='summary'>" + "".join(
             f"<p class='{'verdict' if line.startswith('Verdict:') else ''}'>{_e(line)}</p>" for line in narrative) + "</div>")
     out.append(_bar(tally["passed"], tally["healed"], tally["failed"], tally["quarantined"], tally["total"], big=True))
@@ -352,34 +420,29 @@ def render_html(report: dict[str, Any], *, generated_at: datetime | None = None,
              ("Proven to catch a break", s.get("verified", "—"), ""),
              ("Proven security issues", "—" if proven is None else proven, "bad" if proven else ""),
              ("Hardening suggestions", s.get("hardening", "—"), ""), ("Visual changes", s.get("visual_changes", 0), ""),
-             ("Pages covered", len({t.get("page") for t in tests if t.get("page")}) or pages_count or "—", ""),
+             ("Pages covered", len({t.get("page") for t in v.tests if t.get("page")}) or len(v.pages) or "—", ""),
              ("Test time (sum)", _duration(tally["time"]) or "—", "")]
     out.append("<div class='stats'>" + "".join(
-        f"<div class='stat {c}'><b>{_e(v)}</b><span class='muted small'>{_e(k)}</span></div>" for k, v, c in stats) + "</div>")
-    unit = s.get("unit_tests") or {}
-    if unit:
-        parts = [str(unit.get("status") or "")]
-        if unit.get("passed") is not None:
-            parts.append(f"{unit['passed']} passed")
-        if unit.get("failed"):
-            parts.append(f"{unit['failed']} failed")
-        if unit.get("framework"):
-            parts.append(str(unit["framework"]))
-        out.append(f"<p class='small'><b>Repository unit tests:</b> {_e(' · '.join(parts))}</p>")
+        f"<div class='stat {c}'><b>{_e(val)}</b><span class='muted small'>{_e(k)}</span></div>" for k, val, c in stats) + "</div>")
+    if unit := s.get("unit_tests") or {}:
+        out.append(_unit_tests_line(unit))
+    return "".join(out)
 
-    # ── 3. Recommendations ──
-    out.append("<h2 id='recommendations'>Recommendations</h2>")
-    for rec in recommendations(run):
-        out.append(f"<div class='rec {rec['level']}'><b>{_e(rec['title'])}</b><span class='small'>{_e(rec['detail'])}</span></div>")
 
-    # ── 4. Results by kind, coverage by page ──
-    out.append("<h2 id='by-kind' class='pagebreak'>Results by kind of test</h2>"
-               "<table><colgroup><col style='width:20%'><col><col style='width:7%'><col style='width:7%'><col style='width:7%'>"
-               "<col style='width:7%'><col style='width:13%'><col style='width:9%'></colgroup>"
-               "<tr><th>Kind</th><th>What it checks</th><th class='num'>Tests</th><th class='num'>Passed</th><th class='num'>Failed</th>"
-               "<th class='num'>Quar.</th><th>Pass rate</th><th class='num'>Avg time</th></tr>")
+def _recommendations_html(v: _View) -> str:
+    return "<h2 id='recommendations'>Recommendations</h2>" + "".join(
+        f"<div class='rec {rec['level']}'><b>{_e(rec['title'])}</b><span class='small'>{_e(rec['detail'])}</span></div>"
+        for rec in recommendations(v.run))
+
+
+def _by_kind(v: _View) -> str:
+    out = ["<h2 id='by-kind' class='pagebreak'>Results by kind of test</h2>"
+           "<table><colgroup><col style='width:20%'><col><col style='width:7%'><col style='width:7%'><col style='width:7%'>"
+           "<col style='width:7%'><col style='width:13%'><col style='width:9%'></colgroup>"
+           "<tr><th>Kind</th><th>What it checks</th><th class='num'>Tests</th><th class='num'>Passed</th><th class='num'>Failed</th>"
+           "<th class='num'>Quar.</th><th>Pass rate</th><th class='num'>Avg time</th></tr>"]
     for key, label in GROUPS:
-        group = [t for t in tests if _group(t) == key]
+        group = [t for t in v.tests if _group(t) == key]
         if not group:
             continue
         g = _tally(group)
@@ -389,157 +452,202 @@ def render_html(report: dict[str, Any], *, generated_at: datetime | None = None,
                    f"<span class='xsmall muted'>{_pct(g['passed'], g['total'])}%</span></td>"
                    f"<td class='num small'>{_e(_duration(g['avg']))}</td></tr>")
     out.append("</table>")
+    return "".join(out)
 
+
+def _by_page(v: _View) -> str:
     by_page: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for t in tests:
+    for t in v.tests:
         by_page[t.get("page") or "(no page)"].append(t)
-    if by_page:
-        out.append("<h3 id='by-page'>Coverage by page</h3><table><colgroup><col style='width:30%'><col><col style='width:8%'>"
-                   "<col style='width:8%'><col style='width:8%'><col style='width:14%'></colgroup>"
-                   "<tr><th>Page</th><th>Kinds of test</th><th class='num'>Tests</th><th class='num'>Passed</th><th class='num'>Failed</th><th>Pass rate</th></tr>")
-        for page, group in sorted(by_page.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-            g = _tally(group)
-            kinds = Counter(dict(GROUPS).get(_group(t), "Saved tests") for t in group)
-            out.append(f"<tr><td class='mono small'>{_e(page)}</td><td class='small'>"
-                       + ", ".join(f"{n} {_e(k.lower())}" for k, n in kinds.most_common())
-                       + f"</td><td class='num'>{g['total']}</td><td class='num'>{g['passed']}</td><td class='num'>{g['failed'] + g['quarantined']}</td>"
-                       f"<td>{_bar(g['passed'], g['healed'], g['failed'], g['quarantined'], g['total'])}</td></tr>")
-        out.append("</table>")
+    if not by_page:
+        return ""
+    out = ["<h3 id='by-page'>Coverage by page</h3><table><colgroup><col style='width:30%'><col><col style='width:8%'>"
+           "<col style='width:8%'><col style='width:8%'><col style='width:14%'></colgroup>"
+           "<tr><th>Page</th><th>Kinds of test</th><th class='num'>Tests</th><th class='num'>Passed</th><th class='num'>Failed</th><th>Pass rate</th></tr>"]
+    for page, group in sorted(by_page.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        g = _tally(group)
+        kinds = Counter(dict(GROUPS).get(_group(t), "Saved tests") for t in group)
+        out.append(f"<tr><td class='mono small'>{_e(page)}</td><td class='small'>"
+                   + ", ".join(f"{n} {_e(k.lower())}" for k, n in kinds.most_common())
+                   + f"</td><td class='num'>{g['total']}</td><td class='num'>{g['passed']}</td><td class='num'>{g['failed'] + g['quarantined']}</td>"
+                   f"<td>{_bar(g['passed'], g['healed'], g['failed'], g['quarantined'], g['total'])}</td></tr>")
+    out.append("</table>")
+    return "".join(out)
 
-    # ── 5. Pages analyzed ──
-    out.append("<h2 id='pages' class='pagebreak'>Pages analyzed</h2>")
-    audited = [p for p in [analysis.get("start"), *(analysis.get("pages") or [])] if p]
-    if not audited:
+
+def _pages_analyzed(v: _View) -> str:
+    out = ["<h2 id='pages' class='pagebreak'>Pages analyzed</h2>"]
+    if not v.pages:
         out.append("<p class='muted'>This run kept no page analysis (it ran before page audits were recorded, or did not reach planning).</p>")
-    for i, page in enumerate(audited):
-        out.append(_page_card(page, start=i == 0))
+    out.extend(_page_card(page, start=i == 0) for i, page in enumerate(v.pages))
+    return "".join(out)
 
-    # ── 6. Security ──
-    out.append("<h2 id='security' class='pagebreak'>Security findings</h2>")
+
+def _finding_row(f: dict[str, Any]) -> str:
+    evidence = "".join(f"<li>{_e(e)}</li>" for e in f.get("evidence") or [])
+    return (f"<tr><td><span class='badge {_e(f.get('severity'))}'>{_e(f.get('severity'))}</span></td>"
+            f"<td class='small'>{_e(f.get('tier'))}</td>"
+            f"<td><b>{_e(f.get('title'))}</b><div class='xsmall muted mono'>{_e(f.get('check_id'))}</div>"
+            f"<div class='xsmall muted'>{_e(f.get('component'))}</div></td>"
+            f"<td class='small'>{f'<ul class=checks>{evidence}</ul>' if evidence else ''}"
+            f"{('<div><b>Why:</b> ' + _e(f['root_cause']) + '</div>') if f.get('root_cause') else ''}"
+            f"{('<div><b>Fix:</b> ' + _e(f['recommendation']) + '</div>') if f.get('recommendation') else ''}</td></tr>")
+
+
+def _security(v: _View) -> str:
+    run, findings = v.run, v.findings
+    head = "<h2 id='security' class='pagebreak'>Security findings</h2>"
     if findings is None:
-        out.append("<p class='muted'>No security scan result is kept with this run"
-                   + (f" ({_e(next((st.get('detail') for st in run.get('stages') or [] if st.get('key') == 'security'), ''))})" if run.get("stages") else "")
-                   + ".</p>")
-    elif not findings:
-        out.append("<p>The scan found nothing on the pages it checked.</p>")
-    else:
-        tiers = Counter(f.get("tier") for f in findings)
-        out.append("<p class='small'>" + " · ".join(
-            f"<b>{tiers[t]}</b> {label}" for t, label in (("proven", "proven (counted)"), ("unconfirmed", "to check by hand"),
-                                                         ("hardening", "hardening suggestions")) if tiers[t]) + "</p>")
-        out.append("<table><colgroup><col style='width:10%'><col style='width:11%'><col style='width:27%'><col></colgroup>"
-                   "<tr><th>Severity</th><th>Tier</th><th>Finding</th><th>Evidence and fix</th></tr>")
-        for f in findings:
-            evidence = "".join(f"<li>{_e(e)}</li>" for e in f.get("evidence") or [])
-            out.append(f"<tr><td><span class='badge {_e(f.get('severity'))}'>{_e(f.get('severity'))}</span></td>"
-                       f"<td class='small'>{_e(f.get('tier'))}</td>"
-                       f"<td><b>{_e(f.get('title'))}</b><div class='xsmall muted mono'>{_e(f.get('check_id'))}</div>"
-                       f"<div class='xsmall muted'>{_e(f.get('component'))}</div></td>"
-                       f"<td class='small'>{f'<ul class=checks>{evidence}</ul>' if evidence else ''}"
-                       f"{('<div><b>Why:</b> ' + _e(f['root_cause']) + '</div>') if f.get('root_cause') else ''}"
-                       f"{('<div><b>Fix:</b> ' + _e(f['recommendation']) + '</div>') if f.get('recommendation') else ''}</td></tr>")
-        out.append("</table>")
+        return (head + "<p class='muted'>No security scan result is kept with this run"
+                + (f" ({_e(next((st.get('detail') for st in run.get('stages') or [] if st.get('key') == 'security'), ''))})" if run.get("stages") else "")
+                + ".</p>")
+    if not findings:
+        return head + "<p>The scan found nothing on the pages it checked.</p>"
+    tiers = Counter(f.get("tier") for f in findings)
+    return (head + "<p class='small'>" + " · ".join(
+        f"<b>{tiers[t]}</b> {label}" for t, label in (("proven", "proven (counted)"), ("unconfirmed", "to check by hand"),
+                                                     ("hardening", "hardening suggestions")) if tiers[t]) + "</p>"
+            + "<table><colgroup><col style='width:10%'><col style='width:11%'><col style='width:27%'><col></colgroup>"
+            "<tr><th>Severity</th><th>Tier</th><th>Finding</th><th>Evidence and fix</th></tr>"
+            + "".join(_finding_row(f) for f in findings) + "</table>")
 
-    # ── 7. Stages ──
-    stages = run.get("stages") or []
-    if stages:
-        out.append("<h2 id='stages'>Pipeline stages</h2><table><colgroup><col style='width:17%'><col style='width:10%'>"
-                   "<col style='width:9%'><col></colgroup><tr><th>Stage</th><th>Status</th><th class='num'>Time</th><th>What happened</th></tr>")
-        for st in stages:
-            took = _span_ms(st.get("started_at"), st.get("finished_at"))
-            out.append(f"<tr><td><b>{_e(st.get('label'))}</b></td><td><span class='badge {_e(st.get('status'))}'>{_e(st.get('status'))}</span></td>"
-                       f"<td class='num small'>{_e(_duration(took))}</td><td class='small'>{_e(st.get('detail'))}</td></tr>")
-        out.append("</table>")
 
-    # ── 8. Regressions, healing, flaky ──
-    out.append("<h2 id='changes'>Regressions, healing and flaky tests</h2>")
-    regressions = run.get("regressions") or []
-    out.append(f"<h3>Regressions ({len(regressions)})</h3>")
+def _stages(v: _View) -> str:
+    stages = v.run.get("stages") or []
+    if not stages:
+        return ""
+    out = ["<h2 id='stages'>Pipeline stages</h2><table><colgroup><col style='width:17%'><col style='width:10%'>"
+           "<col style='width:9%'><col></colgroup><tr><th>Stage</th><th>Status</th><th class='num'>Time</th><th>What happened</th></tr>"]
+    for st in stages:
+        took = _span_ms(st.get("started_at"), st.get("finished_at"))
+        out.append(f"<tr><td><b>{_e(st.get('label'))}</b></td><td><span class='badge {_e(st.get('status'))}'>{_e(st.get('status'))}</span></td>"
+                   f"<td class='num small'>{_e(_duration(took))}</td><td class='small'>{_e(st.get('detail'))}</td></tr>")
+    out.append("</table>")
+    return "".join(out)
+
+
+def _regressions_html(v: _View) -> str:
+    regressions = v.run.get("regressions") or []
+    out = f"<h3>Regressions ({len(regressions)})</h3>"
     if regressions:
-        out.append("<table><tr><th style='width:12%'>Kind</th><th>What</th><th style='width:24%'>Change</th></tr>"
-                   + "".join(f"<tr><td>{_e(r.get('kind'))}</td><td>{_e(r.get('name'))}"
-                             f"{('<div class=error>' + _e(str(r.get('error'))[:400]) + '</div>') if r.get('error') else ''}</td>"
-                             f"<td>{_e(r.get('was'))} → <b>{_e(r.get('now'))}</b></td></tr>" for r in regressions) + "</table>")
-    else:
-        out.append("<p class='muted small'>" + ("Nothing that passed in run #" + _e(s.get("previous_run_id")) + " fails now."
-                                                 if s.get("previous_run_id") else "First run: nothing to compare with.") + "</p>")
-    healed = [t for t in tests if t.get("healed")]
-    out.append(f"<h3>Self-healed tests ({len(healed)})</h3>")
-    if healed:
-        out.append("<table><colgroup><col style='width:34%'><col></colgroup><tr><th>Test</th><th>What was repaired</th></tr>")
-        for t in healed:
-            heals = [st["healing"] for st in steps_of.get(t.get("execution_id")) or [] if (st.get("healing") or {}).get("selected_locator")]
-            detail = "".join(
-                f"<div class='heal'><code class='old'>{_e(h.get('original_locator'))}</code> → <code class='new'>{_e(h.get('selected_locator'))}</code>"
-                f" <span class='muted'>{_e(h.get('strategy') or '')} · {round(float(h.get('confidence') or 0) * 100)}% confidence</span></div>"
-                for h in heals) or f"<span class='small'>{_e(t.get('error') or 'A broken locator was repaired during the run')}</span>"
-            out.append(f"<tr><td>{_e(t.get('name'))}<div class='xsmall muted'>{_e(t.get('page') or '')}</div></td><td>{detail}</td></tr>")
-        out.append("</table>")
-    else:
+        return out + ("<table><tr><th style='width:12%'>Kind</th><th>What</th><th style='width:24%'>Change</th></tr>"
+                      + "".join(f"<tr><td>{_e(r.get('kind'))}</td><td>{_e(r.get('name'))}"
+                                f"{('<div class=error>' + _e(str(r.get('error'))[:400]) + '</div>') if r.get('error') else ''}</td>"
+                                f"<td>{_e(r.get('was'))} → <b>{_e(r.get('now'))}</b></td></tr>" for r in regressions) + "</table>")
+    return out + ("<p class='muted small'>" + ("Nothing that passed in run #" + _e(v.s.get("previous_run_id")) + " fails now."
+                                               if v.s.get("previous_run_id") else "First run: nothing to compare with.") + "</p>")
+
+
+def _healed_html(v: _View) -> str:
+    healed = [t for t in v.tests if t.get("healed")]
+    out = [f"<h3>Self-healed tests ({len(healed)})</h3>"]
+    if not healed:
         out.append("<p class='muted small'>No locator needed repairing.</p>")
-    flaky = [t for t in tests if t.get("flaky")]
-    out.append(f"<h3>Flaky tests ({len(flaky)})</h3>")
-    out.append("<ul class='small'>" + "".join(f"<li>{_e(t.get('name'))} <span class='badge {_e(_label(t))}'>{_e(_label(t))}</span></li>" for t in flaky)
-               + "</ul>" if flaky else "<p class='muted small'>No test flipped between pass and fail in recent runs.</p>")
+        return "".join(out)
+    out.append("<table><colgroup><col style='width:34%'><col></colgroup><tr><th>Test</th><th>What was repaired</th></tr>")
+    for t in healed:
+        heals = [st["healing"] for st in v.steps_of.get(t.get("execution_id")) or [] if (st.get("healing") or {}).get("selected_locator")]
+        detail = "".join(
+            f"<div class='heal'><code class='old'>{_e(h.get('original_locator'))}</code> → <code class='new'>{_e(h.get('selected_locator'))}</code>"
+            f" <span class='muted'>{_e(h.get('strategy') or '')} · {round(float(h.get('confidence') or 0) * 100)}% confidence</span></div>"
+            for h in heals) or f"<span class='small'>{_e(t.get('error') or 'A broken locator was repaired during the run')}</span>"
+        out.append(f"<tr><td>{_e(t.get('name'))}<div class='xsmall muted'>{_e(t.get('page') or '')}</div></td><td>{detail}</td></tr>")
+    out.append("</table>")
+    return "".join(out)
 
-    # ── 9. Failures ──
-    failures = report.get("failures") or []
-    out.append(f"<h2 id='failures' class='pagebreak'>Failures ({len(failures)})</h2>")
-    if not failures:
-        out.append("<p>No test failed.</p>")
-    for f in failures:
-        t, d, step = f["test"], f.get("diagnosis") or {}, f.get("step") or {}
-        out.append(f"<div class='failure {'quarantined' if t.get('quarantined') else ''}'>"
-                   f"<h3 style='margin-top:0'>{_e(t.get('name'))}</h3><div class='small muted'>{_e(dict(GROUPS).get(_group(t)))}"
-                   f"{(' · page ' + _e(t.get('page'))) if t.get('page') else ''} · execution #{_e(t.get('execution_id'))}"
-                   f"{' · ' + _e(_duration(t.get('duration_ms'))) if t.get('duration_ms') is not None else ''}"
-                   f"{' · quarantined: does not fail the run' if t.get('quarantined') else ''}</div>")
-        if t.get("about"):
-            out.append(f"<p class='small'><b>Protects:</b> {_e(t['about'])}</p>")
-        if d:
-            out.append(f"<p><span class='badge FAILED'>{_e(d.get('label'))}</span> "
-                       f"<span class='muted small'>{_e(d.get('confidence') or '')}{' confidence' if d.get('confidence') else ''}</span><br>"
-                       f"{_e(d.get('explanation'))}</p>")
-            rows = [(k.title(), d[k]) for k in ("expected", "actual") if d.get(k)]
-            if rows:
-                out.append("<dl>" + "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in rows) + "</dl>")
-            out.append(f"<p class='small'><b>Next step:</b> {_e(d.get('next_step'))}</p>")
-        if step:
-            out.append(f"<p class='small'><b>Failing step{(' ' + str(f['step_number'])) if f.get('step_number') else ''}:</b> "
-                       f"{_e(step.get('description') or step.get('step_id'))}</p>")
-        error = step.get("error") or t.get("error")
-        if error:
-            out.append(f"<div class='error'>{_e(str(error)[:1500])}</div>")
-        if f.get("steps"):
-            out.append("<h4>All steps</h4>" + _steps_html(f["steps"]))
-        if f.get("screenshot"):
-            out.append(f"<img alt='Screenshot at the failing step of {_e(t.get('name'))}' src='data:image/png;base64,{f['screenshot']}'>")
-        out.append("</div>")
 
-    # ── 10. Timing ──
-    timed = [t for t in tests if isinstance(t.get("duration_ms"), (int, float))]
-    out.append("<h2 id='timing'>Timing</h2>")
-    if timed:
-        times = sorted(t["duration_ms"] for t in timed)
-        median = times[len(times) // 2]
-        p90 = times[min(len(times) - 1, int(len(times) * 0.9))]
-        out.append("<div class='stats'>" + "".join(f"<div class='stat'><b>{_e(v)}</b><span class='muted small'>{_e(k)}</span></div>" for k, v in (
-            ("Total test time", _duration(sum(times))), ("Median test", _duration(median)), ("90th percentile", _duration(p90)),
-            ("Slowest test", _duration(times[-1])), ("Fastest test", _duration(times[0])))) + "</div>")
-        out.append(f"<h3>The {min(SLOWEST, len(timed))} slowest tests</h3><table><colgroup><col><col style='width:18%'><col style='width:12%'></colgroup>"
-                   "<tr><th>Test</th><th>Kind</th><th class='num'>Time</th></tr>")
-        for t in sorted(timed, key=lambda t: -t["duration_ms"])[:SLOWEST]:
-            out.append(f"<tr><td>{_e(t.get('name'))}</td><td class='small'>{_e(dict(GROUPS).get(_group(t)))}</td>"
-                       f"<td class='num'>{_e(_duration(t['duration_ms']))}</td></tr>")
-        out.append("</table>")
-    else:
+def _flaky_html(v: _View) -> str:
+    flaky = [t for t in v.tests if t.get("flaky")]
+    return (f"<h3>Flaky tests ({len(flaky)})</h3>"
+            + ("<ul class='small'>" + "".join(f"<li>{_e(t.get('name'))} <span class='badge {_e(_label(t))}'>{_e(_label(t))}</span></li>" for t in flaky)
+               + "</ul>" if flaky else "<p class='muted small'>No test flipped between pass and fail in recent runs.</p>"))
+
+
+def _changes(v: _View) -> str:
+    return "<h2 id='changes'>Regressions, healing and flaky tests</h2>" + _regressions_html(v) + _healed_html(v) + _flaky_html(v)
+
+
+def _failure(f: dict[str, Any]) -> str:
+    t, d, step = f["test"], f.get("diagnosis") or {}, f.get("step") or {}
+    out = [f"<div class='failure {'quarantined' if t.get('quarantined') else ''}'>"
+           f"<h3 style='margin-top:0'>{_e(t.get('name'))}</h3><div class='small muted'>{_e(dict(GROUPS).get(_group(t)))}"
+           f"{(' · page ' + _e(t.get('page'))) if t.get('page') else ''} · execution #{_e(t.get('execution_id'))}"
+           f"{' · ' + _e(_duration(t.get('duration_ms'))) if t.get('duration_ms') is not None else ''}"
+           f"{' · quarantined: does not fail the run' if t.get('quarantined') else ''}</div>"]
+    if t.get("about"):
+        out.append(f"<p class='small'><b>Protects:</b> {_e(t['about'])}</p>")
+    if d:
+        out.append(f"<p><span class='badge FAILED'>{_e(d.get('label'))}</span> "
+                   f"<span class='muted small'>{_e(d.get('confidence') or '')}{' confidence' if d.get('confidence') else ''}</span><br>"
+                   f"{_e(d.get('explanation'))}</p>")
+        if rows := [(k.title(), d[k]) for k in ("expected", "actual") if d.get(k)]:
+            out.append("<dl>" + "".join(f"<dt>{_e(k)}</dt><dd>{_e(val)}</dd>" for k, val in rows) + "</dl>")
+        out.append(f"<p class='small'><b>Next step:</b> {_e(d.get('next_step'))}</p>")
+    if step:
+        out.append(f"<p class='small'><b>Failing step{(' ' + str(f['step_number'])) if f.get('step_number') else ''}:</b> "
+                   f"{_e(step.get('description') or step.get('step_id'))}</p>")
+    if error := step.get("error") or t.get("error"):
+        out.append(f"<div class='error'>{_e(str(error)[:1500])}</div>")
+    if f.get("steps"):
+        out.append("<h4>All steps</h4>" + _steps_html(f["steps"]))
+    if f.get("screenshot"):
+        out.append(f"<img alt='Screenshot at the failing step of {_e(t.get('name'))}' src='data:image/png;base64,{f['screenshot']}'>")
+    out.append("</div>")
+    return "".join(out)
+
+
+def _failures(v: _View) -> str:
+    failures = v.report.get("failures") or []
+    return (f"<h2 id='failures' class='pagebreak'>Failures ({len(failures)})</h2>"
+            + ("" if failures else "<p>No test failed.</p>") + "".join(_failure(f) for f in failures))
+
+
+def _timing(v: _View) -> str:
+    timed = [t for t in v.tests if isinstance(t.get("duration_ms"), (int, float))]
+    out = ["<h2 id='timing'>Timing</h2>"]
+    if not timed:
         out.append("<p class='muted'>No test timing was recorded.</p>")
+        return "".join(out)
+    times = sorted(t["duration_ms"] for t in timed)
+    median = times[len(times) // 2]
+    p90 = times[min(len(times) - 1, int(len(times) * 0.9))]
+    out.append("<div class='stats'>" + "".join(f"<div class='stat'><b>{_e(val)}</b><span class='muted small'>{_e(k)}</span></div>" for k, val in (
+        ("Total test time", _duration(sum(times))), ("Median test", _duration(median)), ("90th percentile", _duration(p90)),
+        ("Slowest test", _duration(times[-1])), ("Fastest test", _duration(times[0])))) + "</div>")
+    out.append(f"<h3>The {min(SLOWEST, len(timed))} slowest tests</h3><table><colgroup><col><col style='width:18%'><col style='width:12%'></colgroup>"
+               "<tr><th>Test</th><th>Kind</th><th class='num'>Time</th></tr>")
+    for t in sorted(timed, key=lambda t: -t["duration_ms"])[:SLOWEST]:
+        out.append(f"<tr><td>{_e(t.get('name'))}</td><td class='small'>{_e(dict(GROUPS).get(_group(t)))}</td>"
+                   f"<td class='num'>{_e(_duration(t['duration_ms']))}</td></tr>")
+    out.append("</table>")
+    return "".join(out)
 
-    # ── 11. Every test ──
-    out.append(f"<h2 id='tests' class='pagebreak'>Every test in detail ({len(tests)})</h2>")
+
+def _test_row(t: dict[str, Any], key: str, steps_of: dict[Any, list[dict[str, Any]]]) -> str:
+    tags = " <span class='badge gray'>Quarantined</span>" if t.get("quarantined") else ""
+    tags += " <span class='badge warn'>Flaky</span>" if t.get("flaky") else ""
+    body = ""
+    if t.get("about"):
+        body += f"<div class='small'><b>Protects:</b> {_e(t['about'])}</div>"
+    if t.get("status") == "FAILED":
+        body += (f"<div class='small'><b>{_e((t.get('diagnosis') or {}).get('label') or 'Failed')}:</b> "
+                 f"{_e(str(t.get('error') or '')[:400])}</div>")
+    if checks := [c for c in t.get("checks") or [] if c]:
+        body += "<ul class='checks'>" + "".join(f"<li>{_e(c)}</li>" for c in checks) + "</ul>"
+    elif not body:
+        body += f"<div class='small'>{_e(GROUP_ABOUT[key])}</div>"
+    body += _steps_html(steps_of.get(t.get("execution_id")) or [])
+    page_line = f"<div class='xsmall muted mono'>{_e(t.get('page'))}</div>" if t.get("page") else ""
+    return (f"<tr><td class='xsmall muted'>{_e(t.get('execution_id'))}</td><td>{_e(t.get('name'))}{page_line}</td>"
+            f"<td><span class='badge {_e(_status_of(t))}'>{_e(_label(t))}</span>{tags}</td>"
+            f"<td>{body}</td><td class='num small'>{_e(_duration(t.get('duration_ms')))}</td></tr>")
+
+
+def _every_test(v: _View) -> str:
+    out = [f"<h2 id='tests' class='pagebreak'>Every test in detail ({len(v.tests)})</h2>"]
     rank = {"FAILED": 0, "HEALED": 1, "PASSED": 2}
     for key, label in GROUPS:
-        group = sorted((t for t in tests if _group(t) == key), key=lambda t: (rank.get(_label(t), 1), t.get("execution_id", 0)))
+        group = sorted((t for t in v.tests if _group(t) == key), key=lambda t: (rank.get(_label(t), 1), t.get("execution_id", 0)))
         if not group:
             continue
         g = _tally(group)
@@ -549,46 +657,41 @@ def render_html(report: dict[str, Any], *, generated_at: datetime | None = None,
                    f"<p class='small muted' style='margin-top:-4px'>{_e(GROUP_ABOUT[key])}</p><table>"
                    "<colgroup><col style='width:4%'><col style='width:30%'><col style='width:12%'><col><col style='width:8%'></colgroup>"
                    "<tr><th>#</th><th>Test</th><th>Result</th><th>What it checks · steps</th><th class='num'>Time</th></tr>")
-        for t in group:
-            tags = " <span class='badge gray'>Quarantined</span>" if t.get("quarantined") else ""
-            tags += " <span class='badge warn'>Flaky</span>" if t.get("flaky") else ""
-            body = ""
-            if t.get("about"):
-                body += f"<div class='small'><b>Protects:</b> {_e(t['about'])}</div>"
-            if t.get("status") == "FAILED":
-                body += (f"<div class='small'><b>{_e((t.get('diagnosis') or {}).get('label') or 'Failed')}:</b> "
-                         f"{_e(str(t.get('error') or '')[:400])}</div>")
-            checks = [c for c in t.get("checks") or [] if c]
-            if checks:
-                body += "<ul class='checks'>" + "".join(f"<li>{_e(c)}</li>" for c in checks) + "</ul>"
-            elif not body:
-                body += f"<div class='small'>{_e(GROUP_ABOUT[key])}</div>"
-            body += _steps_html(steps_of.get(t.get("execution_id")) or [])
-            page_line = f"<div class='xsmall muted mono'>{_e(t.get('page'))}</div>" if t.get("page") else ""
-            out.append(f"<tr><td class='xsmall muted'>{_e(t.get('execution_id'))}</td><td>{_e(t.get('name'))}{page_line}</td>"
-                       f"<td><span class='badge {_e(_status_of(t))}'>{_e(_label(t))}</span>{tags}</td>"
-                       f"<td>{body}</td><td class='num small'>{_e(_duration(t.get('duration_ms')))}</td></tr>")
+        out.extend(_test_row(t, key, v.steps_of) for t in group)
         out.append("</table>")
-
-    # ── 12. Method ──
-    out.append("<h2 id='method'>How to read this report</h2><dl class='small'>"
-               "<dt>Passed</dt><dd>Every step and check of the test held.</dd>"
-               "<dt>Healed</dt><dd>A locator no longer matched; the healer found the same element by its other traits, and the test "
-               "passed with it. It refuses look-alikes rather than guess.</dd>"
-               "<dt>Failed</dt><dd>A step or check did not hold. A failed test fails the run unless it is quarantined.</dd>"
-               "<dt>Quarantined</dt><dd>A test still being earned (written by the AI, or planned without seeing the page in a browser): "
-               "it runs and reports, but cannot fail the run until someone trusts it.</dd>"
-               "<dt>Proven to catch a break</dt><dd>The test was also run on a deliberately broken copy of its page and failed there, "
-               "so its pass means something.</dd>"
-               "<dt>Flaky</dt><dd>Its result flipped between pass and fail at least twice in recent runs.</dd>"
-               "<dt>Security tiers</dt><dd>Proven: the harm was shown and counts. To check by hand: a real signal the scan could not "
-               "prove. Hardening: a missing defence, worth adding, never counted as a vulnerability.</dd>"
-               "<dt>Coverage tests</dt><dd>One test per heading, field, button, link and image the analysis saw on each page. They "
-               "never press a button or send a form, and only click plain links to pages that loaded.</dd></dl>")
-
-    out.append(f"<footer>Generated {generated} by TestSphere AI · run #{_e(run['id'])}. Screenshots show the page at the failing step. "
-               "Every value in this document came from the run itself; nothing was added by a model.</footer></div></body></html>")
     return "".join(out)
+
+
+_METHOD = ("<h2 id='method'>How to read this report</h2><dl class='small'>"
+           "<dt>Passed</dt><dd>Every step and check of the test held.</dd>"
+           "<dt>Healed</dt><dd>A locator no longer matched; the healer found the same element by its other traits, and the test "
+           "passed with it. It refuses look-alikes rather than guess.</dd>"
+           "<dt>Failed</dt><dd>A step or check did not hold. A failed test fails the run unless it is quarantined.</dd>"
+           "<dt>Quarantined</dt><dd>A test still being earned (written by the AI, or planned without seeing the page in a browser): "
+           "it runs and reports, but cannot fail the run until someone trusts it.</dd>"
+           "<dt>Proven to catch a break</dt><dd>The test was also run on a deliberately broken copy of its page and failed there, "
+           "so its pass means something.</dd>"
+           "<dt>Flaky</dt><dd>Its result flipped between pass and fail at least twice in recent runs.</dd>"
+           "<dt>Security tiers</dt><dd>Proven: the harm was shown and counts. To check by hand: a real signal the scan could not "
+           "prove. Hardening: a missing defence, worth adding, never counted as a vulnerability.</dd>"
+           "<dt>Coverage tests</dt><dd>One test per heading, field, button, link and image the analysis saw on each page. They "
+           "never press a button or send a form, and only click plain links to pages that loaded.</dd></dl>")
+
+# The report's sections after the cover and contents, in order (the contents list above names them)
+_BODY = (_summary, _recommendations_html, _by_kind, _by_page, _pages_analyzed, _security, _stages, _changes,
+         _failures, _timing, _every_test)
+
+
+def render_html(report: dict[str, Any], *, generated_at: datetime | None = None, shared: bool = False) -> str:
+    v = _view(report)
+    run = v.run
+    generated = (generated_at or datetime.now(UTC)).strftime("%Y-%m-%d %H:%M UTC")
+    return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
+            f"<meta name='robots' content='noindex'><title>Run #{_e(run['id'])} · {_e(run.get('project_name'))} — TestSphere report</title>"
+            f"<style>{_CSS}</style></head><body><div class='wrap'>"
+            + _cover(v, shared) + _CONTENTS + "".join(section(v) for section in _BODY) + _METHOD
+            + f"<footer>Generated {generated} by TestSphere AI · run #{_e(run['id'])}. Screenshots show the page at the failing step. "
+            "Every value in this document came from the run itself; nothing was added by a model.</footer></div></body></html>")
 
 
 def _page_card(page: dict[str, Any], *, start: bool) -> str:
