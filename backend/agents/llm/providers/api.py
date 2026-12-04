@@ -127,16 +127,20 @@ class APIProvider(LLMClient):
                 if request.temperature is not None
                 else self._config.temperature
             ),
-            "max_tokens": request.max_tokens or self._config.max_tokens,
+            "max_tokens": self.max_tokens_for(request),
         }
         if request.response_format == "json":
             payload["response_format"] = {"type": "json_object"}
         if request.reasoning and self._reasoning_param:
-            # Thinking tokens count against max_tokens: leave room for them on top of the answer
             payload[self._reasoning_param] = request.reasoning
-            payload["max_tokens"] += REASONING_ALLOWANCE[request.reasoning]
         payload.update(self._extra_body)
         return payload
+
+    def max_tokens_for(self, request: LLMRequest) -> int:
+        """The room *request* gets: its answer's ``max_tokens``, plus the thinking allowance when
+        this model is sent a reasoning setting (thinking tokens count against ``max_tokens``)."""
+        answer = request.max_tokens or self._config.max_tokens
+        return answer + (REASONING_ALLOWANCE[request.reasoning] if request.reasoning and self._reasoning_param else 0)
 
     # ── Error translation ─────────────────────────────────────
 
@@ -258,6 +262,7 @@ class APIProvider(LLMClient):
         """
         # One slot covers the whole call (re-posts included); queueing for it is not the provider's
         # latency, and a wait that times out never reached the provider, so it is not recorded.
+        size = self.max_tokens_for(request)
         async with slots.slot(self._label):
             start = time.monotonic()
             outcome, result = "", None  # empty = not recorded (a cancelled hedge is not a failure)
@@ -274,7 +279,7 @@ class APIProvider(LLMClient):
                     telemetry.record(telemetry.CallRecord(
                         self._label, self._config.model, round((time.monotonic() - start) * 1000),
                         usage.prompt_tokens, usage.reasoning_tokens, usage.completion_tokens,
-                        result.finish_reason if result else "error", outcome))
+                        result.finish_reason if result else "error", outcome, size))
 
     async def _generate(self, request: LLMRequest) -> LLMResponse:
         start_time = time.monotonic()

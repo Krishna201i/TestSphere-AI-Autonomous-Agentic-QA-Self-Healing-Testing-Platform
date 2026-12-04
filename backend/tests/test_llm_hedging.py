@@ -12,6 +12,7 @@ import pytest
 from agents.llm import slots, telemetry
 from agents.llm.providers import chain as chain_mod
 from agents.llm.providers.chain import benched_for
+from agents.llm.schemas import LLMRequest
 from tests.test_llm_chain import GEMINI, GEMMA, GROQ, NEMOTRON, REQ, completion, make
 
 
@@ -52,11 +53,11 @@ def clean(monkeypatch):
 
 @pytest.fixture
 def fast_hedge(monkeypatch):
-    monkeypatch.setattr(chain_mod, "hedge_delay", lambda name: 0.1, raising=False)
+    monkeypatch.setattr(chain_mod, "hedge_delay", lambda name, max_tokens: 0.1, raising=False)
 
 
 async def test_a_fast_provider_is_not_hedged(monkeypatch):
-    monkeypatch.setattr(chain_mod, "hedge_delay", lambda name: 0.5, raising=False)  # a clock-safe margin
+    monkeypatch.setattr(chain_mod, "hedge_delay", lambda name, max_tokens: 0.5, raising=False)  # a clock-safe margin
     net = Slow({GEMMA: 0.05})
     async with asyncio.timeout(3):
         answer = await make(net).generate(REQ)
@@ -139,8 +140,23 @@ async def test_cancelling_the_call_mid_hedge_leaves_nothing_running(fast_hedge, 
 def test_hedge_delay_follows_the_providers_p90_within_bounds():
     for provider, ms in (("fast", 2000), ("usual", 12000), ("slow", 90000)):
         for _ in range(telemetry.MIN_SAMPLES):
-            telemetry.record(telemetry.CallRecord(provider, "m", ms, 0, 0, 0, "stop", "ok"))
-    assert chain_mod.hedge_delay("fast") == chain_mod.HEDGE_MIN_S == 5.0
-    assert chain_mod.hedge_delay("usual") == 12.0
-    assert chain_mod.hedge_delay("slow") == chain_mod.HEDGE_MAX_S == 30.0
-    assert chain_mod.hedge_delay("unknown") == chain_mod.HEDGE_DEFAULT_S == 20.0
+            telemetry.record(telemetry.CallRecord(provider, "m", ms, 0, 0, 0, "stop", "ok", max_tokens=1424))
+    assert chain_mod.hedge_delay("fast", 1424) == chain_mod.HEDGE_MIN_S == 5.0
+    assert chain_mod.hedge_delay("usual", 1424) == 12.0
+    assert chain_mod.hedge_delay("slow", 1424) == chain_mod.HEDGE_MAX_S == 30.0
+    assert chain_mod.hedge_delay("unknown", 1424) == chain_mod.HEDGE_DEFAULT_S == 20.0
+
+
+def test_a_large_request_is_not_hedged_on_the_small_calls_latency():
+    for _ in range(telemetry.MIN_SAMPLES):
+        telemetry.record(telemetry.CallRecord("groq", "m", 2000, 0, 0, 0, "stop", "ok", max_tokens=1424))
+    assert chain_mod.hedge_delay("groq", 1424) == chain_mod.HEDGE_MIN_S
+    assert chain_mod.hedge_delay("groq", 5120) == chain_mod.HEDGE_DEFAULT_S  # no planner-sized calls seen yet
+
+
+async def test_the_hedge_clock_uses_the_size_the_provider_will_send(monkeypatch):
+    seen = []
+    monkeypatch.setattr(chain_mod, "hedge_delay", lambda name, max_tokens: seen.append(max_tokens) or 0.5)
+    async with asyncio.timeout(3):
+        await make(Slow({})).generate(LLMRequest(prompt="hi", max_tokens=400))
+    assert seen == [400]

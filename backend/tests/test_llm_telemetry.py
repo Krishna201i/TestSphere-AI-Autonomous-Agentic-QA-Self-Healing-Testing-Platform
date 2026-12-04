@@ -87,7 +87,7 @@ def test_an_unexpected_error_is_not_recorded_as_ok(caplog):
     with caplog.at_level(logging.INFO, logger="testsphere.llm"), pytest.raises(RuntimeError):
         _call(_provider(boom))
     assert "outcome=RuntimeError" in caplog.text and "outcome=ok" not in caplog.text
-    assert telemetry.p90_ms("groq") is None
+    assert telemetry.p90_ms("groq", 0) is None
 
 
 def test_stats_give_success_rate_and_latency_percentiles():
@@ -101,9 +101,35 @@ def test_stats_give_success_rate_and_latency_percentiles():
 def test_p90_needs_ten_successful_calls():
     for _ in range(9):
         telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
-    assert telemetry.p90_ms("groq") is None
+    assert telemetry.p90_ms("groq", 0) is None
     telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
-    assert telemetry.p90_ms("groq") == 100
+    assert telemetry.p90_ms("groq", 0) == 100
+
+
+def test_requests_fall_in_size_buckets_by_their_room_in_tokens():
+    sizes = {1024: 0, 1536: 0, 1537: 1, 6144: 1, 6145: 2, 12288: 2}
+    assert {size: telemetry.bucket(size) for size in sizes} == sizes
+
+
+def test_each_request_size_has_its_own_p90():
+    for _ in range(10):
+        telemetry.record(CallRecord("groq", "m", 1000, 0, 0, 0, "stop", "ok", max_tokens=1424))
+        telemetry.record(CallRecord("groq", "m", 30000, 0, 0, 0, "stop", "ok", max_tokens=5120))
+    assert telemetry.p90_ms("groq", telemetry.bucket(1424)) == 1000
+    assert telemetry.p90_ms("groq", telemetry.bucket(5120)) == 30000
+    assert telemetry.p90_ms("groq", telemetry.bucket(12288)) is None  # too few calls of that size
+    s = telemetry.stats()["groq"]  # the admin view stays per provider
+    assert s["calls"] == 20 and s["p90_ms"] == 30000
+
+
+def test_a_call_is_recorded_with_its_room_including_the_thinking_allowance(caplog):
+    config = LLMConfig(provider="api", api_key="sk-test", model="m", max_retries=0)
+    provider = APIProvider(config, transport=httpx.MockTransport(lambda r: httpx.Response(200, json=_body())),
+                           label="groq", reasoning_param="reasoning_effort")
+    with caplog.at_level(logging.INFO, logger="testsphere.llm"):
+        asyncio.run(provider.generate(LLMRequest(prompt="hello", max_tokens=400, reasoning="low")))
+    assert "max_tokens=1424" in caplog.text  # 400 for the answer + 1024 for thinking
+    assert telemetry.p90_ms("groq", telemetry.bucket(1424)) is None and telemetry.stats()["groq"]["calls"] == 1
 
 
 def test_signed_in_system_info_shows_provider_stats(monkeypatch):

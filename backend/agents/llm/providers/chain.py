@@ -97,9 +97,9 @@ def bench_seconds(exc: LLMError) -> float:
     return 0.0
 
 
-def hedge_delay(name: str) -> float:
-    """Seconds to wait on *name* before asking the next provider too."""
-    p90 = telemetry.p90_ms(name)
+def hedge_delay(name: str, max_tokens: int) -> float:
+    """Seconds to wait on *name*, for a request with room for *max_tokens*, before asking the next one too."""
+    p90 = telemetry.p90_ms(name, telemetry.bucket(max_tokens))
     return HEDGE_DEFAULT_S if p90 is None else min(max(p90 / 1000, HEDGE_MIN_S), HEDGE_MAX_S)
 
 
@@ -156,7 +156,7 @@ class ChainProvider(LLMClient):
         names = {asyncio.create_task(link[1].generate(request)): link[0]}
         failed: dict[str, LLMError] = {}
         try:
-            done, pending = await asyncio.wait(set(names), timeout=hedge_delay(link[0]) if spare else None)
+            done, pending = await asyncio.wait(set(names), timeout=hedge_delay(link[0], link[1].max_tokens_for(request)) if spare else None)
             if not done and benched_for(spare[0]) == 0 and slots.free(spare[0]):
                 deadline.check("chain")
                 pending.add(hedge := asyncio.create_task(spare[1].generate(request)))
