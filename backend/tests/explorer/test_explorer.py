@@ -30,8 +30,13 @@ LOGIN = """<!doctype html><html><head><title>Sign in · Patient portal</title></
 <form onsubmit="event.preventDefault(); location.href = '/patient/home'">
 <input name="email" placeholder="Email"><input name="password" type="password" placeholder="Password">
 <button type="submit">Sign in</button></form></body></html>"""
-PAGES = {"/": HOME, "/patient/login": LOGIN, "/doctor/login": LOGIN,
+# A harmless-looking button that deletes: only the request shows what it does
+ITEMS = """<!doctype html><html><head><title>Items</title></head><body><h1>Your items</h1>
+<button onclick="fetch('/api/items/1', {method: 'DELETE'}).then(() => document.body.append('gone'),
+  () => document.body.append('refused'))">OK</button></body></html>"""
+PAGES = {"/": HOME, "/patient/login": LOGIN, "/doctor/login": LOGIN, "/items": ITEMS,
          "/patient/home": "<!doctype html><title>Home</title><h1>Hello patient</h1>"}
+RECEIVED: list[str] = []  # requests other than GET that reached the site
 
 
 class _Site(BaseHTTPRequestHandler):
@@ -41,6 +46,11 @@ class _Site(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
         self.wfile.write((body or "not found").encode())
+
+    def do_DELETE(self):  # noqa: N802
+        RECEIVED.append(f"DELETE {self.path}")
+        self.send_response(204)
+        self.end_headers()
 
     def log_message(self, *_):
         pass
@@ -206,3 +216,19 @@ def test_element_numbers_outside_the_listing_pick_nothing():
     # 0 and -1 used to index from the end of the list (the last element)
     assert view.element(0) is None and view.element(-1) is None and view.element(3) is None
     assert view.element("x") is None and view.element(None) is None
+
+
+async def test_a_request_that_would_delete_never_leaves_the_browser(site, page):
+    RECEIVED.clear()
+    model = ScriptedModel(
+        lambda p: {"action": "click", "element": num(p, "OK")},
+        lambda p: {"action": "give_up", "reason": "the button did nothing"},
+    )
+    result = await GoalExplorer(model).explore(page, site + "/items", "look at my items")
+
+    assert RECEIVED == []  # the site never saw the DELETE
+    assert "the browser refused to send a DELETE request" in result.notes[0]
+    # The guard is gone afterwards: the same page can delete outside an exploration
+    await page.click("text=OK")
+    await page.wait_for_function("document.body.innerText.includes('gone')")
+    assert RECEIVED == ["DELETE /api/items/1"]

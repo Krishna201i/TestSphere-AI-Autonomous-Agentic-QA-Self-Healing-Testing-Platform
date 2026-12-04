@@ -73,6 +73,32 @@ class GoalExplorer:
         self.step_timeout = step_timeout
 
     async def explore(self, page: Any, start_url: str, goal: str, values: dict[str, str] | None = None) -> ExplorationResult:
+        # Second line of defence: a harmless-looking button can still send a
+        # DELETE or POST /account/delete.  Every page of the context is covered.
+        blocked: list[str] = []
+
+        async def guard(route: Any) -> None:
+            request = route.request
+            try:
+                body = request.post_data
+            except Exception:  # noqa: BLE001 - a binary body (an upload) names no action
+                body = None
+            why = guardrails.request_reason(request.method, request.url, body, goal)
+            if why:
+                blocked.append(why)
+                await route.abort("blockedbyclient")
+            else:
+                await route.fallback()
+
+        await page.context.route("**/*", guard)
+        try:
+            return await self._explore(page, start_url, goal, values, blocked)
+        finally:
+            with contextlib.suppress(Exception):  # the browser may already be gone
+                await page.context.unroute("**/*", guard)
+
+    async def _explore(self, page: Any, start_url: str, goal: str, values: dict[str, str] | None,
+                       blocked: list[str]) -> ExplorationResult:
         result = ExplorationResult(reached=False)
         allowed = {v for v in (values or {}).values() if v}
         await _open(page, start_url)
@@ -117,6 +143,9 @@ class GoalExplorer:
                 continue
 
             page, note = await self._act(page, start_url, goal, allowed, view, decision, action, result)
+            if blocked:  # told to the model, so it can try another way
+                note += "; the browser refused to send " + "; ".join(blocked[:3])
+                blocked.clear()
             result.notes.append(f"{turn}. {note}")
 
         result.reason = f"did not reach the goal within {self.max_steps} steps"
@@ -157,7 +186,7 @@ class GoalExplorer:
         if element is None:
             return page, f"refused: there is no element {decision.get('element')!r} on this page"
         name = f'[{element.index}] {element.role} "{element.label}"'
-        why = guardrails.risky_reason(element.label, element.href, goal)
+        why = guardrails.risky_reason(element.label, element.href, goal, texts=element.texts, targets=element.targets)
         if why:
             return page, f"refused {action} on {name}: {why}"
         if action == "fill":

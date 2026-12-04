@@ -84,6 +84,11 @@ _READ_PAGE_JS = r"""
       role: roleOf(el), tag, label: name, primary, fallbacks,
       href: href, input_type: tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : null,
       options: tag === 'select' ? Array.from(el.options).slice(0, 12).map((o) => o.text.trim()) : null,
+      // Everything else it says, for the guardrails: what a person reads, and machine names
+      texts: [el.innerText, aria, el.getAttribute('title'), roleOf(el) === 'button' && tag === 'input' ? el.value : null]
+        .filter(Boolean).map((t) => t.replace(/\s+/g, ' ').trim().slice(0, 120)),
+      targets: [id, nm, tid, el.getAttribute('formaction'), el.form ? el.form.getAttribute('action') : null]
+        .filter(Boolean).map((t) => t.slice(0, 200)),
     });
   }
   const text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
@@ -103,6 +108,8 @@ class PageElement:
     href: str | None = None
     input_type: str | None = None
     options: list[str] | None = None
+    texts: list[str] = field(default_factory=list)    # visible text, ARIA label, title: what a person reads
+    targets: list[str] = field(default_factory=list)  # id, name, test id, form action: machine names
 
     def line(self) -> str:
         """The element as the model sees it: ``[3] link "Patient portal" → /patient/``."""
