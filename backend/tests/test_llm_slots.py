@@ -140,6 +140,39 @@ async def test_free_says_whether_a_slot_is_open_now(monkeypatch):
     assert slots.free("groq")
 
 
+async def test_try_slot_starts_a_task_holding_a_slot_or_nothing(monkeypatch):
+    monkeypatch.setenv("LLM_CONCURRENCY", "groq=1")
+    gate = asyncio.Event()
+    provider = _provider("groq", lambda request: httpx.Response(200, json=_completion()))
+
+    async def call():
+        await gate.wait()
+        return await provider.generate(REQUEST)  # uses the slot taken for it, without queueing
+
+    async with asyncio.timeout(2):
+        task = await slots.try_slot("groq", call)
+        assert task is not None and not slots.free("groq")  # taken before the task even runs
+        assert await slots.try_slot("groq", call) is None  # none left: nothing started
+        gate.set()
+        assert (await task).content
+    assert slots.free("groq")
+
+
+async def test_a_task_cancelled_before_it_runs_frees_the_slot_try_slot_took(monkeypatch):
+    monkeypatch.setenv("LLM_CONCURRENCY", "groq=1")
+    ran = []
+
+    async def call():
+        ran.append(True)
+
+    task = await slots.try_slot("groq", call)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)  # the release runs as the task's done callback
+    assert ran == [] and slots.free("groq")
+
+
 async def test_a_malformed_concurrency_setting_falls_back_to_the_default(monkeypatch, caplog):
     monkeypatch.setenv("LLM_CONCURRENCY", "groq=x,=3")
     with caplog.at_level(logging.WARNING, logger="agents.llm.slots"):

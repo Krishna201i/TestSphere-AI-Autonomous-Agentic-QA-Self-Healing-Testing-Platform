@@ -32,6 +32,7 @@ Each answer carries the provider that gave it in ``LLMResponse.provider``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -130,6 +131,8 @@ class ChainProvider(LLMClient):
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
         ready = [(n, p) for n, p in self._links if benched_for(n) == 0]
+        # A provider with a free slot first (chain order otherwise): it answers while a full one would queue
+        ready.sort(key=lambda link: not slots.free(link[0]))
         order = ready or self._links  # all benched: try them anyway
         failures: list[tuple[str, LLMError]] = []
         i, hedged = 0, False
@@ -153,14 +156,23 @@ class ChainProvider(LLMClient):
         Returns the first answer (or None), the failures in chain order and how many
         links were asked.  No request outlives this call: the rest are cancelled and awaited.
         """
-        names = {asyncio.create_task(link[1].generate(request)): link[0]}
+        held = asyncio.get_running_loop().create_future()
+        context = contextvars.copy_context()
+        context.run(slots.on_hold.set, held)
+        first = asyncio.create_task(link[1].generate(request), context=context)
+        names = {first: link[0]}
         failed: dict[str, LLMError] = {}
         try:
-            done, pending = await asyncio.wait(set(names), timeout=hedge_delay(link[0], link[1].max_tokens_for(request)) if spare else None)
-            if not done and benched_for(spare[0]) == 0 and slots.free(spare[0]):
+            if spare:  # the hedge clock starts once the request holds its slot: queueing is not slowness
+                await asyncio.wait({first, held}, return_when=asyncio.FIRST_COMPLETED)
+            done, pending = await asyncio.wait(
+                {first}, timeout=hedge_delay(link[0], link[1].max_tokens_for(request)) if spare else None)
+            if not done and benched_for(spare[0]) == 0:
                 deadline.check("chain")
-                pending.add(hedge := asyncio.create_task(spare[1].generate(request)))
-                names[hedge] = spare[0]
+                # Only with a slot open now: a hedge that queues would be sent late, or never
+                if hedge := await slots.try_slot(spare[0], lambda: spare[1].generate(request)):
+                    pending.add(hedge)
+                    names[hedge] = spare[0]
             while True:
                 for task in done:
                     exc = task.exception()

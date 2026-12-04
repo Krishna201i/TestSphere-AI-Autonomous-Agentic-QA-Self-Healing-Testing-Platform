@@ -10,7 +10,9 @@ import httpx
 import pytest
 
 from agents.llm import slots, telemetry
+from agents.llm.config import LLMConfig
 from agents.llm.providers import chain as chain_mod
+from agents.llm.providers.api import APIProvider
 from agents.llm.providers.chain import benched_for
 from agents.llm.schemas import LLMRequest
 from tests.test_llm_chain import GEMINI, GEMMA, GROQ, NEMOTRON, REQ, completion, make
@@ -106,10 +108,56 @@ async def test_when_both_fail_the_chain_continues_after_them(fast_hedge):
 
 async def test_no_hedge_when_the_next_provider_has_no_free_slot(fast_hedge, monkeypatch):
     monkeypatch.setenv("LLM_CONCURRENCY", "nvidia-nemotron=1")
+    for name in ("groq", "gemini"):  # Nemotron, its slot full, is the only other provider
+        chain_mod.bench(name, 60)
     net = Slow({GEMMA: 0.4})
     async with asyncio.timeout(3), slots.slot("nvidia-nemotron"):
         answer = await make(net).generate(REQ)
     assert answer.provider == "nvidia-gemma" and net.calls == [GEMMA]
+
+
+async def test_calls_queued_for_a_slot_are_not_hedged_while_they_wait(monkeypatch):
+    monkeypatch.setenv("LLM_CONCURRENCY", "nvidia-gemma=1")
+    monkeypatch.setattr(chain_mod, "hedge_delay", lambda name, max_tokens: 0.6)
+    net = Slow({GEMMA: 0.3})  # each call holds Gemma's one slot 0.3 s: the third waits 0.6 s for it
+    provider = make(net)
+    async with asyncio.timeout(3):
+        answers = await asyncio.gather(*(provider.generate(REQ) for _ in range(3)))
+    assert [a.provider for a in answers] == ["nvidia-gemma"] * 3
+    assert net.calls == [GEMMA] * 3 and net.cancelled == []  # three requests for three answers
+
+
+async def test_a_provider_with_a_free_slot_is_asked_before_one_whose_slots_are_full(monkeypatch):
+    monkeypatch.setenv("LLM_CONCURRENCY", "nvidia-gemma=1")
+    monkeypatch.setattr(chain_mod, "hedge_delay", lambda name, max_tokens: 0.5)
+    net = Slow({})
+    started = time.monotonic()
+    async with asyncio.timeout(3), slots.slot("nvidia-gemma"):
+        answer = await make(net).generate(REQ)
+    assert answer.provider == "nvidia-nemotron" and net.calls == [NEMOTRON]
+    assert time.monotonic() - started < 0.3  # asked at once, not after a hedge delay
+
+
+async def test_the_hedge_takes_the_next_providers_slot_at_once(fast_hedge, monkeypatch):
+    monkeypatch.setenv("LLM_CONCURRENCY", "nvidia-nemotron=1")
+    net = Slow({GEMMA: 2, NEMOTRON: 0.1, "competitor": 1})
+    rival = APIProvider(LLMConfig(provider="api", api_key="k", model="competitor", max_retries=0),
+                        transport=httpx.MockTransport(net), label="nvidia-nemotron")
+    real_benched_for, asked, competing = chain_mod.benched_for, [], []
+
+    def benched_for_with_a_rival(name):
+        asked.append(name)
+        if asked.count("nvidia-nemotron") == 2:  # the hedge is about to be sent: another call wants that slot now
+            competing.append(asyncio.create_task(rival.generate(REQ)))
+        return real_benched_for(name)
+
+    monkeypatch.setattr(chain_mod, "benched_for", benched_for_with_a_rival)
+    started = time.monotonic()
+    async with asyncio.timeout(3):
+        answer = await make(net).generate(REQ)
+        assert answer.provider == "nvidia-nemotron" and time.monotonic() - started < 0.6
+        await asyncio.gather(*competing)
+    assert competing and net.calls == [GEMMA, NEMOTRON, "competitor"]  # the hedge did not queue behind it
 
 
 async def test_no_hedge_when_no_other_provider_is_ready(fast_hedge):
