@@ -29,7 +29,7 @@
 <br/><br/>
 
 <a href="https://youtu.be/Ht3bkZaBafs" title="Watch the TestSphere AI demo on YouTube">
-  <img src="https://img.youtube.com/vi/Ht3bkZaBafs/maxresdefault.jpg" alt="TestSphere AI demo video: click to watch on YouTube" width="80%"/>
+  <img src="docs/assets/demo-video.svg" alt="TestSphere AI demo video: click to watch on YouTube" width="80%"/>
 </a>
 
 <sub>▶️ <b><a href="https://youtu.be/Ht3bkZaBafs">Watch the demo on YouTube</a></b></sub>

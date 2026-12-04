@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="TestSphere AI demo video: watch on YouTube">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d2218"/>
+      <stop offset=".55" stop-color="#143a28"/>
+      <stop offset="1" stop-color="#1d5a3c"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx=".85" cy=".1" r=".65">
+      <stop offset="0" stop-color="#5fd39a" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#5fd39a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx=".08" cy=".95" r=".55">
+      <stop offset="0" stop-color="#e9c46a" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#e9c46a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spot" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#7be0ad" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#7be0ad" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hexA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7be0ad"/>
+      <stop offset="1" stop-color="#1f7a4d"/>
+    </linearGradient>
+    <linearGradient id="hexB" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#b9f0d3"/>
+      <stop offset="1" stop-color="#4cc38a"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#b9f0d3"/>
+    </linearGradient>
+    <linearGradient id="play" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8ff0be"/>
+      <stop offset="1" stop-color="#2a9d64"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity=".04"/>
+    </linearGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#ffffff" opacity=".07"/>
+    </pattern>
+    <clipPath id="round"><rect width="1280" height="720" rx="32"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#round)" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+    <rect width="1280" height="720" fill="url(#bg)"/>
+    <rect width="1280" height="720" fill="url(#dots)"/>
+    <rect width="1280" height="720" fill="url(#glow1)"/>
+    <rect width="1280" height="720" fill="url(#glow2)"/>
+
+    <!-- header: logo, badge, title -->
+    <g transform="translate(72 64)">
+      <g transform="scale(1.5)">
+        <path d="M24 3 42 13.5v21L24 45 6 34.5v-21Z" fill="url(#hexA)"/>
+        <path d="M24 3 42 13.5 24 24 6 13.5Z" fill="url(#hexB)" opacity=".95"/>
+        <path d="M24 24v21L6 34.5v-21Z" fill="#0f4a2f" opacity=".8"/>
+        <path d="M24 13 33 18.2v10.5L24 34l-9-5.3V18.2Z" fill="#fff" opacity=".95"/>
+      </g>
+      <text x="88" y="46" font-size="34" font-weight="800" fill="url(#title)" letter-spacing="-1">TestSphere AI</text>
+    </g>
+    <g transform="translate(1044 74)">
+      <rect width="164" height="34" rx="17" fill="#ffffff" fill-opacity=".08" stroke="#7be0ad" stroke-opacity=".45"/>
+      <circle cx="22" cy="17" r="5" fill="#ff5f57">
+        <animate attributeName="opacity" values="1;.3;1" dur="1.6s" repeatCount="indefinite"/>
+      </circle>
+      <text x="36" y="23" font-size="14" font-weight="700" letter-spacing="2" fill="#b9f0d3">DEMO VIDEO</text>
+    </g>
+
+    <!-- dashboard window -->
+    <g transform="translate(250 160)">
+      <rect x="-40" y="-30" width="860" height="440" fill="url(#spot)"/>
+      <rect width="780" height="384" rx="22" fill="url(#glass)" stroke="#b9f0d3" stroke-opacity=".28" stroke-width="1.5"/>
+      <!-- title bar -->
+      <path d="M22 0h736a22 22 0 0 1 22 22v24H0V22A22 22 0 0 1 22 0Z" fill="#ffffff" fill-opacity=".06"/>
+      <circle cx="26" cy="23" r="6" fill="#ff5f57" opacity=".85"/>
+      <circle cx="46" cy="23" r="6" fill="#febc2e" opacity=".85"/>
+      <circle cx="66" cy="23" r="6" fill="#28c840" opacity=".85"/>
+      <rect x="250" y="14" width="280" height="18" rx="9" fill="#ffffff" fill-opacity=".08"/>
+      <text x="390" y="27.5" font-size="11.5" fill="#b4d6c3" text-anchor="middle">testsphere.tech</text>
+      <!-- sidebar -->
+      <rect x="18" y="64" width="150" height="302" rx="12" fill="#ffffff" fill-opacity=".05"/>
+      <g fill="#ffffff" fill-opacity=".16">
+        <rect x="34" y="84" width="96" height="9" rx="4.5"/>
+        <rect x="34" y="112" width="112" height="9" rx="4.5"/>
+        <rect x="34" y="140" width="84" height="9" rx="4.5"/>
+        <rect x="34" y="168" width="104" height="9" rx="4.5"/>
+        <rect x="34" y="196" width="90" height="9" rx="4.5"/>
+      </g>
+      <rect x="26" y="104" width="134" height="25" rx="8" fill="#7be0ad" fill-opacity=".16"/>
+      <!-- test rows -->
+      <g transform="translate(186 64)">
+        <g>
+          <rect width="372" height="58" rx="12" fill="#ffffff" fill-opacity=".06"/>
+          <circle cx="28" cy="29" r="11" fill="#7be0ad"/>
+          <path d="m22.5 29 4 4 7.5-8" fill="none" stroke="#0d2218" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="52" y="19" width="170" height="9" rx="4.5" fill="#ffffff" fill-opacity=".3"/>
+          <rect x="52" y="35" width="120" height="7" rx="3.5" fill="#ffffff" fill-opacity=".14"/>
+          <text x="352" y="34" font-size="12" font-weight="700" fill="#7be0ad" text-anchor="end">PASSED</text>
+        </g>
+        <g transform="translate(0 72)">
+          <rect width="372" height="58" rx="12" fill="#ffffff" fill-opacity=".06"/>
+          <circle cx="28" cy="29" r="11" fill="#e9c46a"/>
+          <path d="M23 29a5 5 0 1 1 1.5 3.6M23 33.5V29h4.5" fill="none" stroke="#0d2218" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="52" y="19" width="150" height="9" rx="4.5" fill="#ffffff" fill-opacity=".3"/>
+          <rect x="52" y="35" width="140" height="7" rx="3.5" fill="#ffffff" fill-opacity=".14"/>
+          <text x="352" y="34" font-size="12" font-weight="700" fill="#e9c46a" text-anchor="end">HEALED</text>
+        </g>
+        <g transform="translate(0 144)">
+          <rect width="372" height="58" rx="12" fill="#ffffff" fill-opacity=".06"/>
+          <circle cx="28" cy="29" r="11" fill="#7be0ad"/>
+          <path d="m22.5 29 4 4 7.5-8" fill="none" stroke="#0d2218" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="52" y="19" width="180" height="9" rx="4.5" fill="#ffffff" fill-opacity=".3"/>
+          <rect x="52" y="35" width="100" height="7" rx="3.5" fill="#ffffff" fill-opacity=".14"/>
+          <text x="352" y="34" font-size="12" font-weight="700" fill="#7be0ad" text-anchor="end">PASSED</text>
+        </g>
+        <g transform="translate(0 216)">
+          <rect width="372" height="58" rx="12" fill="#ffffff" fill-opacity=".06"/>
+          <circle cx="28" cy="29" r="11" fill="#b9f0d3"/>
+          <path d="M28 22v9M28 35.5v.5" fill="none" stroke="#0d2218" stroke-width="2.6" stroke-linecap="round"/>
+          <rect x="52" y="19" width="160" height="9" rx="4.5" fill="#ffffff" fill-opacity=".3"/>
+          <rect x="52" y="35" width="130" height="7" rx="3.5" fill="#ffffff" fill-opacity=".14"/>
+          <text x="352" y="34" font-size="12" font-weight="700" fill="#b9f0d3" text-anchor="end">FIX AS PR</text>
+        </g>
+      </g>
+      <!-- score panel -->
+      <g transform="translate(576 64)">
+        <rect width="186" height="302" rx="12" fill="#ffffff" fill-opacity=".05"/>
+        <circle cx="93" cy="96" r="52" fill="none" stroke="#ffffff" stroke-opacity=".1" stroke-width="12"/>
+        <circle cx="93" cy="96" r="52" fill="none" stroke="#7be0ad" stroke-width="12" stroke-linecap="round" stroke-dasharray="312.9 326.7" transform="rotate(-90 93 96)"/>
+        <text x="93" y="104" font-size="26" font-weight="800" fill="#ffffff" text-anchor="middle">95.7%</text>
+        <text x="93" y="176" font-size="12" fill="#b4d6c3" text-anchor="middle">locators healed</text>
+        <rect x="24" y="206" width="138" height="9" rx="4.5" fill="#ffffff" fill-opacity=".16"/>
+        <rect x="24" y="228" width="104" height="9" rx="4.5" fill="#ffffff" fill-opacity=".1"/>
+        <rect x="24" y="250" width="120" height="9" rx="4.5" fill="#ffffff" fill-opacity=".1"/>
+      </g>
+      <!-- dim the window so the play button stands out -->
+      <rect width="780" height="384" rx="22" fill="#0d2218" fill-opacity=".38"/>
+
+      <!-- play button -->
+      <g transform="translate(390 192)">
+        <circle r="62" fill="none" stroke="#7be0ad" stroke-width="2">
+          <animate attributeName="r" values="62;96" dur="2.2s" repeatCount="indefinite"/>
+          <animate attributeName="stroke-opacity" values=".7;0" dur="2.2s" repeatCount="indefinite"/>
+        </circle>
+        <circle r="78" fill="#7be0ad" fill-opacity=".14"/>
+        <circle r="62" fill="url(#play)"/>
+        <circle r="62" fill="none" stroke="#ffffff" stroke-opacity=".35" stroke-width="2"/>
+        <path d="M-17 -27 30 0 -17 27Z" fill="#ffffff" stroke="#ffffff" stroke-width="6" stroke-linejoin="round"/>
+      </g>
+    </g>
+
+    <!-- caption -->
+    <text x="640" y="610" font-size="40" font-weight="800" fill="url(#title)" text-anchor="middle" letter-spacing="-1">See TestSphere AI in action</text>
+    <text x="640" y="652" font-size="19" fill="#9cc7b0" text-anchor="middle">Plan  →  Run in a real browser  →  Self-heal  →  Scan  →  Fix as a PR  →  Deploy</text>
+  </g>
+</svg>
