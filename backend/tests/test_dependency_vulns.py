@@ -38,6 +38,21 @@ def test_versions_come_from_lockfiles_and_exact_pins(tmp_path):
                    ("PyPI", "gunicorn", "21.2.0"), ("Go", "github.com/gin-gonic/gin", "v1.9.0")}
 
 
+def test_a_malformed_lock_file_is_left_out_not_a_failed_ingestion(tmp_path):
+    # A repository's lock files are its own: any shape may arrive, and each used to crash the scan
+    (tmp_path / "poetry.lock").write_text('package = "x"\n')
+    (tmp_path / "Pipfile.lock").write_text(json.dumps({"default": {"a": {"version": 5}, "b": {"version": "==1.0"}}}))
+    (tmp_path / "package-lock.json").write_text(json.dumps({
+        "packages": {"node_modules/n": {"version": 1}, "node_modules/t": {"version": {"x": 1}},
+                     "node_modules/ok": {"version": "3.1.0"}},
+        "dependencies": ["not", "a", "table"]}))
+    sub = tmp_path / "web"
+    sub.mkdir()
+    (sub / "uv.lock").write_text('[[package]]\nname = "httpx"\nversion = "0.28.1"\n[[package]]\nname = "x"\n')
+    got = {(p["ecosystem"], p["name"], p["version"]) for p in pinned_packages(tmp_path)}
+    assert got == {("PyPI", "b", "1.0"), ("npm", "ok", "3.1.0"), ("PyPI", "httpx", "0.28.1")}
+
+
 def test_advisories_name_the_cve_severity_and_the_fix_for_the_installed_line():
     packages = [{"ecosystem": "npm", "name": "axios", "version": "1.6.2", "file": "package-lock.json"},
                 {"ecosystem": "npm", "name": "left-pad", "version": "1.3.0", "file": "package-lock.json"}]

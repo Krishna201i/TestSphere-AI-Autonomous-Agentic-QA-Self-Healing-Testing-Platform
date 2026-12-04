@@ -16,6 +16,7 @@ Network failures never fail an ingestion: the result says what went wrong.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import tomllib
 from collections.abc import Iterable
@@ -25,6 +26,8 @@ from typing import Any
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 OSV_API = "https://api.osv.dev/v1"
 MAX_PACKAGES = 3000
 MAX_DETAILS = 250  # advisories described in full; the rest are listed by id
@@ -32,51 +35,87 @@ MAX_DETAILS = 250  # advisories described in full; the rest are listed by id
 _SEVERITY = {"CRITICAL": "critical", "HIGH": "high", "MODERATE": "medium", "MEDIUM": "medium", "LOW": "low"}
 
 
+Pin = tuple[str, str, str]  # (ecosystem, name, version), as the lock file writes them
+
+
+def _npm_lock(lock: Path) -> Iterable[Pin]:
+    data = _json(lock)
+    packages = data.get("packages")
+    for path, info in (packages.items() if isinstance(packages, dict) else []):  # lockfile v2/v3
+        if path and isinstance(info, dict) and info.get("version"):
+            yield "npm", info.get("name") or path.rsplit("node_modules/", 1)[-1], info["version"]
+    dependencies = data.get("dependencies")
+    for name, info in (dependencies.items() if isinstance(dependencies, dict) else []):  # lockfile v1
+        if isinstance(info, dict) and info.get("version"):
+            yield "npm", name, info["version"]
+
+
+_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?\s*==\s*([\w.+!-]+)")
+
+
+def _requirements(req: Path) -> Iterable[Pin]:
+    for line in _text(req).splitlines():
+        m = _REQUIREMENT.match(line)
+        if m:
+            yield "PyPI", m.group(1).lower(), m.group(2)
+
+
+def _toml_lock(lock: Path) -> Iterable[Pin]:
+    """poetry.lock and uv.lock: ``[[package]]`` tables with a name and a version."""
+    try:
+        data = tomllib.loads(_text(lock))
+    except tomllib.TOMLDecodeError:
+        return
+    packages = data.get("package")
+    for pkg in packages if isinstance(packages, list) else []:
+        if isinstance(pkg, dict) and pkg.get("name") and pkg.get("version"):
+            yield "PyPI", str(pkg["name"]).lower(), str(pkg["version"])
+
+
+def _pipfile_lock(lock: Path) -> Iterable[Pin]:
+    data = _json(lock)
+    for section in ("default", "develop"):
+        entries = data.get(section)
+        for name, info in (entries.items() if isinstance(entries, dict) else []):
+            version = info.get("version") if isinstance(info, dict) else None
+            if isinstance(version, str) and version.startswith("=="):
+                yield "PyPI", name.lower(), version[2:]
+
+
+_GO_REQUIRE = re.compile(r"^[ \t]*(?:require[ \t]+)?([\w/-]+\.[\w./-]+)[ \t]+(v[\w.+-]+)", re.M)
+
+
+def _go_mod(mod: Path) -> Iterable[Pin]:
+    for m in _GO_REQUIRE.finditer(_text(mod)):
+        yield "Go", m.group(1), m.group(2)
+
+
+# Each kind of file that pins exact versions, and how it is read
+_PIN_FILES = (("package-lock.json", _npm_lock), ("requirements*.txt", _requirements), ("poetry.lock", _toml_lock),
+              ("uv.lock", _toml_lock), ("Pipfile.lock", _pipfile_lock), ("go.mod", _go_mod))
+
+
+def _pins(reader: Any, file: Path) -> list[Pin]:
+    """What *file* pins.  The file comes from the repository: one written in a shape
+    no reader expected is left out (and logged), never the end of the scan."""
+    try:
+        return list(reader(file))
+    except (TypeError, ValueError, AttributeError, KeyError) as exc:
+        logger.warning("Dependency scan: %s left out, unreadable: %s", file.name, exc)
+        return []
+
+
 def pinned_packages(root: Path) -> list[dict[str, str]]:
     """``[{"ecosystem", "name", "version", "file"}]`` for every exactly pinned dependency."""
     found: dict[tuple[str, str, str], str] = {}
-
-    def add(eco: str, name: str, version: str, file: Path) -> None:
-        version = version.strip().lstrip("v=") if eco != "Go" else version.strip()
-        if name and version and re.match(r"^v?\d", version):
-            found.setdefault((eco, name.strip(), version), str(file.relative_to(root)).replace("\\", "/"))
-
-    for lock in _files(root, "package-lock.json"):
-        data = _json(lock)
-        for path, info in (data.get("packages") or {}).items():  # lockfile v2/v3
-            if path and isinstance(info, dict) and info.get("version"):
-                add("npm", info.get("name") or path.rsplit("node_modules/", 1)[-1], info["version"], lock)
-        for name, info in (data.get("dependencies") or {}).items():  # lockfile v1
-            if isinstance(info, dict) and info.get("version"):
-                add("npm", name, info["version"], lock)
-
-    for req in _files(root, "requirements*.txt"):
-        for line in _text(req).splitlines():
-            m = re.match(r"^\s*([A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?\s*==\s*([\w.+!-]+)", line)
-            if m:
-                add("PyPI", m.group(1).lower(), m.group(2), req)
-
-    for lock in [*_files(root, "poetry.lock"), *_files(root, "uv.lock")]:
-        try:
-            data = tomllib.loads(_text(lock))
-        except tomllib.TOMLDecodeError:
-            continue
-        for pkg in data.get("package", []):
-            if pkg.get("name") and pkg.get("version"):
-                add("PyPI", str(pkg["name"]).lower(), str(pkg["version"]), lock)
-
-    for lock in _files(root, "Pipfile.lock"):
-        data = _json(lock)
-        for section in ("default", "develop"):
-            for name, info in (data.get(section) or {}).items():
-                version = (info or {}).get("version", "") if isinstance(info, dict) else ""
-                if version.startswith("=="):
-                    add("PyPI", name.lower(), version[2:], lock)
-
-    for mod in _files(root, "go.mod"):
-        for m in re.finditer(r"^[ \t]*(?:require[ \t]+)?([\w/-]+\.[\w./-]+)[ \t]+(v[\w.+-]+)", _text(mod), re.M):
-            add("Go", m.group(1), m.group(2), mod)
-
+    for pattern, reader in _PIN_FILES:
+        for file in _files(root, pattern):
+            for eco, name, version in _pins(reader, file):
+                if not (isinstance(name, str) and isinstance(version, str)):
+                    continue  # a number or a table where a name or version belongs
+                version = version.strip().lstrip("v=") if eco != "Go" else version.strip()
+                if name and version and re.match(r"^v?\d", version):
+                    found.setdefault((eco, name.strip(), version), str(file.relative_to(root)).replace("\\", "/"))
     return [{"ecosystem": e, "name": n, "version": v, "file": f}
             for (e, n, v), f in sorted(found.items())][:MAX_PACKAGES]
 
