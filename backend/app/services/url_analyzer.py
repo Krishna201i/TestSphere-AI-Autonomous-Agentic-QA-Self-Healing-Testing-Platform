@@ -154,6 +154,95 @@ _TYPED_VALUES = {
 }
 
 
+def _field_label(inp: dict[str, Any], fallback: str) -> str:
+    return (inp.get("placeholder") or inp.get("aria_label") or inp.get("name") or fallback)[:40]
+
+
+def _choice_step(inp: dict[str, Any], itype: str, chosen: set[str]) -> dict[str, Any] | None:
+    """SELECT or CHECK for a required list, radio group or checkbox (the form will not
+    submit without it); None for any other field.  *chosen* holds the radio groups answered."""
+    if not inp.get("required"):
+        return None
+    iname = (inp.get("name") or "").lower()
+    if itype == "select" and inp.get("option"):
+        return {"step_number": 0, "action": "SELECT", "target": inp["selector"],
+                "value": inp["option"], "description": f"'{inp['option'][:40]}' in the {iname or 'list'}"}
+    if itype == "radio" and iname and iname not in chosen:
+        chosen.add(iname)  # one choice per required group
+        return {"step_number": 0, "action": "CHECK", "target": inp["selector"], "value": None,
+                "description": f"a {iname} option"}
+    if itype == "checkbox":
+        # A box the form will not submit without ("I accept the terms")
+        return {"step_number": 0, "action": "CHECK", "target": inp["selector"], "value": None,
+                "description": f"the {(inp.get('aria_label') or inp.get('name') or 'required')[:40]} checkbox"}
+    return None
+
+
+def _fill_value(inp: dict[str, Any], itype: str, values: dict[str, str], *, password_filled: bool,
+                searching: bool) -> tuple[str, str, bool]:
+    """The value a text field gets, its step's description, and whether it is a password field.
+
+    The goal's values come first; a field they do not cover gets a valid stand-in."""
+    hint = f"{(inp.get('name') or '').lower()} {(inp.get('id') or '').lower()} {(inp.get('placeholder') or '').lower()}"
+    if itype in _TYPED_VALUES:
+        return _TYPED_VALUES[itype], f"the {_field_label(inp, itype)} field", False
+    if "pass" in hint or itype == "password":
+        # The second password field is the confirmation ("Repeat password")
+        if "confirm" in values and (auth_plan.is_confirm(inp) or password_filled):
+            return values["confirm"], "the confirm password field", True
+        return values.get("password", "AutoQAPassword!99"), "the password field", True
+    if itype == "email" or "mail" in hint:
+        return values.get("email") or values.get("username") or "qa_user@testsphere.ai", "the email field", False
+    if any(k in hint for k in ("user", "login")):
+        return values.get("username", "qa_user@testsphere.ai"), "the user name field", False
+    if "name" in hint and values.get("name"):
+        return values["name"], f"the {_field_label(inp, 'name')} field", False
+    if "search" in hint or itype == "search" or searching:
+        return values.get("text", "TestSphere QA Automation"), "the search field", False
+    return values.get("text", "Verified Test Input"), f"the {_field_label(inp, 'text')} field", False
+
+
+def _why_not_run(form_kind: str | None, given: dict[str, str], own: dict[str, str], *,
+                 allow_test_accounts: bool, blocked: str | None) -> str | None:
+    """Why the goal's form must not be submitted (None: it may be)."""
+    if form_kind and blocked:
+        return blocked
+    if form_kind == "login" and not (given.get("username") and given.get("password")):
+        return "needs credentials in the goal"
+    # The goal names the account to create ("sign up with email ann@example.com ..."):
+    # that is the consent, and its values are used
+    if form_kind == "signup" and not allow_test_accounts and not own.get("username"):
+        return "test accounts are off for this project"
+    return None
+
+
+def _signup_values(given: dict[str, str], own: dict[str, str], email_domain: str | None) -> dict[str, str]:
+    """The values a sign-up fills: the account the goal names, or a fresh generated one."""
+    generated = auth_plan.signup_values(email_domain)
+    if own.get("username"):
+        password = own.get("password", generated["password"])
+        return {**generated, **own, "email": own["username"], "password": password,
+                "confirm": own.get("confirm", password)}
+    return {**generated, **{k: v for k, v in given.items() if k == "text"}}
+
+
+def _submit_step(button: dict[str, Any] | None, steps: list[dict[str, Any]],
+                 goal_steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Click the form's button; with none, press Enter in the last field filled (a to-do
+    entry submits that way); with nothing filled and no goal, check the page is there."""
+    if button:
+        return {"step_number": 0, "action": "CLICK", "target": button["selector"], "value": None,
+                "description": f"the '{button['text']}' button"}
+    filled = [st for st in steps if st["action"] == "FILL"]
+    if filled:
+        return {"step_number": 0, "action": "PRESS", "target": filled[-1]["target"], "value": "Enter",
+                "description": filled[-1]["description"]}
+    if goal_steps:
+        return None
+    return {"step_number": 0, "action": "ASSERT_VISIBLE", "target": "body", "value": None,
+            "description": "Assert target DOM body is interactive and visible"}
+
+
 class URLAnalyzerService:
     """Service for live network inspection, DOM element discovery, and QA test synthesis."""
 
@@ -879,60 +968,26 @@ class URLAnalyzerService:
         *values* may hold ``username``, ``email``, ``password``, ``confirm``,
         ``name`` and ``text``; fields they do not cover get a valid stand-in.
         """
-        p_lower = (prompt or "").lower()
+        searching = "search" in (prompt or "").lower()
         steps: list[dict[str, Any]] = []
         chosen: set[str] = set()  # radio groups already answered
+        fills = 0
         password_filled = False
         for inp in inputs:
-            if sum(1 for st in steps if st["action"] == "FILL") >= 8:
+            if fills >= 8:
                 break  # enough for a sign-up form
             itype = inp.get("type", "text")
-            iname = (inp.get("name") or "").lower()
             target_sel = inp["selector"]
-
-            hint = f"{iname} {(inp.get('id') or '').lower()} {(inp.get('placeholder') or '').lower()}"
-            if itype == "select" and inp.get("required") and inp.get("option"):
-                steps.append({"step_number": 0, "action": "SELECT", "target": target_sel,
-                              "value": inp["option"], "description": f"'{inp['option'][:40]}' in the {iname or 'list'}"})
-                continue
-            if itype == "radio" and inp.get("required") and iname and iname not in chosen:
-                chosen.add(iname)  # one choice per required group
-                steps.append({"step_number": 0, "action": "CHECK", "target": target_sel, "value": None,
-                              "description": f"a {iname} option"})
-                continue
-            if itype == "checkbox" and inp.get("required"):
-                # A box the form will not submit without ("I accept the terms")
-                steps.append({"step_number": 0, "action": "CHECK", "target": target_sel, "value": None,
-                              "description": f"the {(inp.get('aria_label') or inp.get('name') or 'required')[:40]} checkbox"})
+            choice = _choice_step(inp, itype, chosen)
+            if choice is not None:
+                steps.append(choice)
                 continue
             if itype in cls._FIELD_TYPES_SKIPPED:
                 continue
-            if itype in _TYPED_VALUES:
-                val = _TYPED_VALUES[itype]
-                desc = f"the {(inp.get('placeholder') or inp.get('aria_label') or inp.get('name') or itype)[:40]} field"
-            elif "pass" in hint or itype == "password":
-                # The second password field is the confirmation ("Repeat password")
-                if "confirm" in values and (auth_plan.is_confirm(inp) or password_filled):
-                    val, desc = values["confirm"], "the confirm password field"
-                else:
-                    val, desc = values.get("password", "AutoQAPassword!99"), "the password field"
-                password_filled = True
-            elif itype == "email" or "mail" in hint:
-                val = values.get("email") or values.get("username") or "qa_user@testsphere.ai"
-                desc = "the email field"
-            elif any(k in hint for k in ("user", "login")):
-                val = values.get("username", "qa_user@testsphere.ai")
-                desc = "the user name field"
-            elif "name" in hint and values.get("name"):
-                val = values["name"]
-                desc = f"the {(inp.get('placeholder') or inp.get('aria_label') or inp.get('name') or 'name')[:40]} field"
-            elif "search" in hint or itype == "search" or "search" in p_lower:
-                val = values.get("text", "TestSphere QA Automation")
-                desc = "the search field"
-            else:
-                val = values.get("text", "Verified Test Input")
-                desc = f"the {(inp.get('placeholder') or inp.get('aria_label') or inp.get('name') or 'text')[:40]} field"
+            val, desc, is_password = _fill_value(inp, itype, values, password_filled=password_filled, searching=searching)
+            password_filled = password_filled or is_password
             steps.append({"step_number": 0, "action": "FILL", "target": target_sel, "value": val, "description": desc})
+            fills += 1
         return steps
 
     @classmethod
@@ -976,109 +1031,45 @@ class URLAnalyzerService:
         does not allow test accounts, and either behind a CAPTCHA (*blocked*)
         get no steps: their goal parts are reported as not tested, with why.
         """
-        steps = []
-        step_num = 1
-
-        # Step 1: Real Navigation
-        steps.append({
-            "step_number": step_num,
-            "action": "NAVIGATE",
-            "value": url,
-            "target": None,
-            "description": f"Navigate to live site {url}",
-        })
-        step_num += 1
-
         # No title check here: assertions run after the interaction, when a
         # successful login or submit has already moved to another page (the
         # smoke test checks the title of the page as loaded).
+        steps = [{"step_number": 1, "action": "NAVIGATE", "value": url, "target": None,
+                  "description": f"Navigate to live site {url}"}]
 
         # The profile's test data, with the goal's own values winning
-        given = {**(test_data or {}), **cls.prompt_values(prompt)}
+        own = cls.prompt_values(prompt)
+        given = {**(test_data or {}), **own}
         parts = goal_plan.split_goal(prompt)
         use_form = not parts or goal_plan.is_form_part(parts[0], given) \
             or not goal_plan.later_part_steps(0, parts[0], given)
         inputs, buttons = cls._form_of_goal(inputs, buttons, prompt)
         form_kind = auth_plan.kind(inputs, prompt, buttons) if use_form else None
-        not_run = None
-        own = cls.prompt_values(prompt)
-        # The goal names the account to create ("sign up with email ann@example.com ..."):
-        # that is the consent, and its values are used
-        explicit_account = bool(own.get("username"))
-        if form_kind == "login" and not (given.get("username") and given.get("password")):
-            not_run = "needs credentials in the goal"
-        elif form_kind == "signup" and not allow_test_accounts and not explicit_account:
-            not_run = "test accounts are off for this project"
-        if form_kind and blocked:
-            not_run = blocked
+        not_run = _why_not_run(form_kind, given, own, allow_test_accounts=allow_test_accounts, blocked=blocked)
         if not_run:
             # Never submit made-up credentials or create an account nobody allowed:
             # the form's own tests (auth_plan) still run, and the goal says why it was not
             return steps, {"tested": [], "untested": [f"{p} ({not_run})" if i == 0 else p for i, p in enumerate(parts)]}
         if form_kind == "signup":
-            generated = auth_plan.signup_values(email_domain)
-            if explicit_account:
-                password = own.get("password", generated["password"])
-                given = {**generated, **own, "email": own["username"], "password": password,
-                         "confirm": own.get("confirm", password)}
-            else:
-                given = {**generated, **{k: v for k, v in given.items() if k == "text"}}
+            given = _signup_values(given, own, email_domain)
 
-        # Step 3: Interactive Inputs (if discovered)
         if inputs and use_form:
-            for st in cls._fill_steps(inputs, given, prompt):
-                steps.append({**st, "step_number": step_num})
-                step_num += 1
-
-        # Step 4: Buttons Click / Assertion (if discovered)
+            steps += cls._fill_steps(inputs, given, prompt)
         primary_btn = cls._primary_button(buttons, bool(inputs)) if use_form else None
         goal_steps, coverage = goal_plan.plan_goal(
             prompt, inputs, given, form_used=use_form and bool(inputs or primary_btn), first_step=0)
         if form_kind == "signup" and not goal_steps:  # no goal: the sign-up itself is the scenario
             goal_steps = auth_plan.success_steps(next(i for i in inputs if auth_plan.is_password(i)))
-        if primary_btn:
-            steps.append({
-                "step_number": step_num,
-                "action": "CLICK",
-                "target": primary_btn["selector"],
-                "value": None,
-                "description": f"the '{primary_btn['text']}' button",
-            })
-            step_num += 1
-        elif any(st["action"] == "FILL" for st in steps) or goal_steps:
-            # No button: forms like a to-do entry submit on Enter
-            filled = [st for st in steps if st["action"] == "FILL"]
-            if filled:
-                steps.append({
-                    "step_number": step_num,
-                    "action": "PRESS",
-                    "target": filled[-1]["target"],
-                    "value": "Enter",
-                    "description": filled[-1]["description"],
-                })
-                step_num += 1
-        else:
-            # Fallback assertion on page container
-            steps.append({
-                "step_number": step_num,
-                "action": "ASSERT_VISIBLE",
-                "target": "body",
-                "value": None,
-                "description": "Assert target DOM body is interactive and visible",
-            })
-            step_num += 1
-
+        submit = _submit_step(primary_btn, steps, goal_steps)
+        if submit:
+            steps.append(submit)
         # Submitted without any goal saying what success looks like: at least
         # the implicit check, so the test never passes on an error page
-        submitted = any(st["action"] in ("CLICK", "PRESS") for st in steps)
-        if submitted and not goal_steps:
+        if submit and submit["action"] in ("CLICK", "PRESS") and not goal_steps:
             goal_steps = [goal_plan.no_server_error(0)]
-
         # What the goal expects after that: outcome checks and its later parts
-        for st in goal_steps:
-            steps.append({**st, "step_number": step_num})
-            step_num += 1
-        return steps, coverage
+        steps += goal_steps
+        return [{**st, "step_number": n} for n, st in enumerate(steps, 1)], coverage
 
     # -------------------------------------------------------------------------
     # Analysis log
