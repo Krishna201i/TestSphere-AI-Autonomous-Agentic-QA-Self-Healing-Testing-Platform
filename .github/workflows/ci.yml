@@ -35,6 +35,8 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # SonarCloud tells new code from old by the history
 
       # setup-python reads the OS with lsb_release, which the Playwright image lacks
       - name: Install lsb_release
@@ -45,13 +47,13 @@ jobs:
         with:
           python-version-file: backend/.python-version
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Install locked dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install --require-hashes -r requirements.txt
-          pip install -e ".[dev]" ruff pip-audit
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 
       # backend/tests/e2e drives the built dashboard served by the backend
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -61,7 +63,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Build the dashboard for the end-to-end tests
         working-directory: frontend
-        run: npm ci && npm run build
+        run: npm ci --ignore-scripts && npm run build
 
       # Rule set in pyproject.toml [tool.ruff.lint]
       - name: Lint
@@ -69,12 +71,28 @@ jobs:
 
       # In parallel on every core (pytest-xdist); a file's tests stay on one
       # worker, so module-scoped fixtures (the e2e server) start once. The
-      # Firestore and PostgreSQL contract tests skip here and run in "contracts"
+      # Firestore and PostgreSQL contract tests skip here and run in "contracts".
+      # Coverage below pyproject.toml's fail_under fails the step (M7)
       - name: Tests
-        run: python -m pytest -q -n auto --dist loadfile
+        run: python -m pytest -q -n auto --dist loadfile --cov --cov-report=xml --cov-report=term:skip-covered
 
       - name: Dependency audit
-        run: pip-audit -r requirements.txt --require-hashes
+        run: pip-audit -r requirements.txt -r requirements-dev.txt --require-hashes
+
+      # Issues, duplication and the quality gate, with the coverage above
+      # (sonar-project.properties). Only with the SONAR_TOKEN secret, and with
+      # Automatic Analysis turned off in SonarCloud
+      - name: SonarCloud configured?
+        id: sonar
+        run: echo "enabled=${{ secrets.SONAR_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+      - name: Coverage paths from the repository root
+        if: steps.sonar.outputs.enabled == 'true'
+        run: sed -i 's#filename="#filename="backend/#g; s#<source>[^<]*</source>#<source>.</source>#' coverage.xml
+      - name: SonarCloud
+        if: steps.sonar.outputs.enabled == 'true'
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   # The store's contract tests (incl. update_if transactions) against the
   # official Firestore emulator, and the database-input tests against a real
@@ -93,7 +111,9 @@ jobs:
         with:
           python-version-file: backend/.python-version
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Start the Firestore emulator and PostgreSQL
         run: |
@@ -104,9 +124,7 @@ jobs:
       # Installs while the containers start
       - name: Install locked dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install --require-hashes -r requirements.txt
-          pip install -e ".[dev]"
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 
       - name: Wait for both
         run: |
@@ -139,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [healing, studio] # each takes ~3 minutes: side by side
+        gate: [healing, studio, generation] # each takes a few minutes: side by side
     container:
       image: mcr.microsoft.com/playwright/python:v1.64.0-noble
       options: --ipc=host
@@ -161,13 +179,13 @@ jobs:
         with:
           python-version-file: backend/.python-version
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Install locked dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install --require-hashes -r requirements.txt
-          pip install -e ".[dev]"
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 
       # Any false heal, or a drop below 90% of the cases it should heal (92.3% today), fails CI
       - name: Healing benchmark gate (quick, 52 cases)
@@ -179,6 +197,13 @@ jobs:
       - name: Test Studio accuracy gate (15 instructions, 19 bugs)
         if: matrix.gate == 'studio'
         run: python -m scripts.studio_eval --rules --gate 0.85 --no-report
+
+      # The tests generated for login and sign-up pages (no LLM): any failure on
+      # the healthy site or a CAPTCHA page, or fewer than 73% of the bugs caught
+      # (75% today, docs/generation-eval.md), fails CI
+      - name: Generation eval gate (8 scenarios, 48 bugs)
+        if: matrix.gate == 'generation'
+        run: python -m scripts.generation_eval --gate 0.73 --no-report
 
   # The engine also runs tests in Firefox and WebKit (ENGINE_BROWSER); the
   # backend job covers Chromium
@@ -210,13 +235,13 @@ jobs:
         with:
           python-version-file: backend/.python-version
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Install locked dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install --require-hashes -r requirements.txt
-          pip install -e ".[dev]"
+          pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 
       - name: Engine tests in ${{ matrix.browser }}
         env:
@@ -239,7 +264,9 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - run: npm ci
+      # No install scripts (esbuild and others ship prebuilt binaries as optional
+      # dependencies): a compromised package cannot run code at install (L157)
+      - run: npm ci --ignore-scripts
       - run: npm test
       - run: npm run build
       - name: Dependency audit

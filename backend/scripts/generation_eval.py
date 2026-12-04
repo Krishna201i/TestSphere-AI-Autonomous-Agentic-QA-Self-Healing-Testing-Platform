@@ -261,6 +261,9 @@ async def main(argv: list[str] | None = None) -> list[ScenarioResult]:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--only", action="append", help="run just this scenario (repeatable)")
     parser.add_argument("--out", type=Path, default=DOCS, help="report folder (default docs/)")
+    parser.add_argument("--gate", type=float, default=None,
+                        help="exit 1 below this share of bugs caught, or on any healthy-site or CAPTCHA failure")
+    parser.add_argument("--no-report", action="store_true")
     args = parser.parse_args(argv)
     scenarios = [s for s in SCENARIOS if not args.only or s.key in args.only]
     if not scenarios:
@@ -281,10 +284,31 @@ async def main(argv: list[str] | None = None) -> list[ScenarioResult]:
                       flush=True)
     finally:
         app.stop()
-    args.out.mkdir(parents=True, exist_ok=True)
-    write_report(results, args.out / "generation-eval.md", args.out / "generation-eval.csv")
-    print(f"Wrote {args.out / 'generation-eval.md'}")
+    if not args.no_report:
+        args.out.mkdir(parents=True, exist_ok=True)
+        write_report(results, args.out / "generation-eval.md", args.out / "generation-eval.csv")
+        print(f"Wrote {args.out / 'generation-eval.md'}")
+    if args.gate is not None:
+        failed = gate_failure(results, args.gate)
+        if failed:
+            print(f"GATE FAILED: {failed}", file=sys.stderr)
+            raise SystemExit(1)
     return results
+
+
+def gate_failure(results: list[ScenarioResult], minimum: float) -> str | None:
+    """Why *results* fail the gate, or None: the tests must catch at least
+    *minimum* of the bugs and never fail the healthy site or a CAPTCHA page."""
+    caught = sum(r.caught(m) for r in results for m in r.mutants)
+    bugs = sum(len(r.mutants) for r in results)
+    false = sum(r.healthy_failures(c) for r in results for c in ("healthy-1", "healthy-2"))
+    captcha = sum(r.blocked_failures("captcha") for r in results)
+    rate = caught / bugs if bugs else 1.0
+    print(f"caught {caught}/{bugs} ({rate * 100:.0f}%), healthy-site failures {false}, CAPTCHA failures {captcha}")
+    if rate < minimum or false or captcha:
+        return (f"need >= {minimum * 100:.0f}% of bugs caught and no failure on a healthy or CAPTCHA page "
+                f"(caught {rate * 100:.0f}%, {false} healthy, {captcha} CAPTCHA)")
+    return None
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from scripts.generation_eval import (
     Scenario,
     ScenarioResult,
     feature_checks,
+    gate_failure,
     write_report,
 )
 from tests.fixtures.auth_app import (
@@ -196,3 +197,19 @@ def test_report_counts_caught_bugs_and_false_failures(tmp_path):
     assert "**fail**: assert_hidden failed" in text
     assert "With a captcha on the form: Smoke: **fail** (blocked)." in text
     assert len(csv_path.read_text(encoding="utf-8").splitlines()) == 1 + 2 * len(runs) + 1
+
+
+def test_the_gate_fails_on_a_low_catch_rate_or_any_false_failure():
+    scenario = Scenario("login-x", "/login", None, "login", "Note.")
+    bugs = [m for m, info in MUTANTS.items() if info["page"] == "login"]
+
+    def result(healthy_ok=True, caught=1, captcha_ok=True):
+        runs = {"healthy-1": (True, ""), "healthy-2": (healthy_ok, "" if healthy_ok else "boom")}
+        runs |= {m: (i >= caught, "") for i, m in enumerate(bugs)}
+        blocked = {"captcha": [CaseOutcome("smoke", "Smoke", 0, {"captcha": (captcha_ok, "")})]}
+        return [ScenarioResult(scenario, [CaseOutcome("t", "T", 1, runs)], 1.0, blocked)]
+
+    assert gate_failure(result(caught=len(bugs)), 0.9) is None
+    assert "need >= 90%" in gate_failure(result(caught=1), 0.9)
+    assert "1 healthy" in gate_failure(result(caught=len(bugs), healthy_ok=False), 0.5)
+    assert "1 CAPTCHA" in gate_failure(result(caught=len(bugs), captcha_ok=False), 0.5)

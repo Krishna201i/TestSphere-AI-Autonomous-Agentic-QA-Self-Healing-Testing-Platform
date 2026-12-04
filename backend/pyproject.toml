@@ -40,7 +40,9 @@ dev = [
     "pytest-asyncio>=0.21,<1.0",
     "pytest-xdist>=3.5,<4.0",  # CI runs the suite on every core
     "hypothesis>=6.100,<7.0",  # property tests: tests/app/test_goal_values_properties.py
+    "pyyaml>=6.0,<7.0",  # tests/test_deploy_compose.py
 ]
+# CI installs these locked, with hashes: requirements-dev.txt (from requirements-dev.in)
 
 [tool.setuptools.packages.find]
 include = ["app*", "agents*", "engine*", "security*", "ingestion*"]
@@ -51,6 +53,16 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 markers = ["suite_export_on: keep the Playwright suite export on in a pipeline test"]
 
+[tool.coverage.run]
+# What the server runs; the tests and scripts are not measured
+source = ["app", "agents", "engine", "security", "ingestion"]
+relative_files = true
+
+[tool.coverage.report]
+# 88.9 % when the gate was set (2026-12-04, after the dead agent code went): CI fails below 88 % (M7)
+fail_under = 88
+skip_covered = true
+
 [tool.ruff]
 target-version = "py311"
 extend-exclude = ["build", "artifacts", "data"]
@@ -58,8 +70,9 @@ extend-exclude = ["build", "artifacts", "data"]
 [tool.ruff.lint]
 # Correctness (pyflakes, syntax), import order, modern syntax, likely bugs,
 # over-broad excepts, and assert outside tests (python -O strips it: a check
-# written as assert would pass).  CI runs exactly this set.
-select = ["E9", "F", "I", "UP", "B", "BLE", "S101"]
+# written as assert would pass), and errors logged inside except without their
+# traceback (TRY400: the failures debugged in production).  CI runs exactly this set.
+select = ["E9", "F", "I", "UP", "B", "BLE", "S101", "TRY400"]
 # UP042 (str+Enum -> StrEnum) changes how stored enum values format
 ignore = ["UP042"]
 
