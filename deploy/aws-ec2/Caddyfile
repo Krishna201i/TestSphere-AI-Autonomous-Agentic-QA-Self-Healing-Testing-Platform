@@ -1,9 +1,15 @@
 # HTTPS with an automatic Let's Encrypt certificate for $DOMAIN, in front of
-# the frontend container (dashboard + /api proxy to the backend)
-{$DOMAIN} {
+# the frontend container (dashboard + /api proxy to the backend). $ALSO_SERVE:
+# more names for the same site, space-separated, e.g. a previous address that
+# webhooks still call (GitHub does not follow a webhook's redirect)
+{$DOMAIN} {$ALSO_SERVE} {
 	encode gzip
 	reverse_proxy {$UPSTREAM:frontend:8080} {
 		# Live pipeline events (server-sent events) go out as they arrive
 		flush_interval -1
 	}
+}
+
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
 }

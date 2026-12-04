@@ -51,7 +51,7 @@ x-backend: &backend
     # (loopback is always allowed). List individual hosts, never a shared
     # platform apex (e.g. vercel.app, onrender.com, hf.space) — that would
     # authorize attacks on other people's apps. Add a new owned host here.
-    SECURITY_SCAN_ALLOWED_HOSTS: "54-153-148-247.sslip.io"
+    SECURITY_SCAN_ALLOWED_HOSTS: "testsphere.tech,54-153-148-247.sslip.io"
     # Active (DAST) scanning sends real XSS/SQLi/open-redirect payloads.
     # On for authorized testing — aim it at staging/demo, not live prod data.
     SECURITY_ACTIVE_SCAN: "true"
@@ -153,7 +153,8 @@ services:
     mem_limit: 128m
     oom_score_adj: -200
     environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN, e.g. 54-153-148-247.sslip.io}
+      DOMAIN: ${DOMAIN:?set DOMAIN, e.g. testsphere.tech}
+      ALSO_SERVE: ${ALSO_SERVE:-}
       # Where HTTPS traffic goes (read by the Caddyfile). Changing it recreates
       # this container, so a new Caddyfile is always picked up with it
       UPSTREAM: frontend:8080
