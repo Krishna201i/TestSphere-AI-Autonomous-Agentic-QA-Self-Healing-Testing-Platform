@@ -27,12 +27,13 @@ fixed vocabulary, on the project's own site, which the user reviews.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-MAX_STEPS = 40
+MAX_STEPS = 60  # a description at MAX_INSTRUCTION length can need about 50
 MAX_INSTRUCTION = 2000
 MAX_VALUE = 2000
 MAX_TARGET = 500
@@ -226,12 +227,70 @@ def element_list(analysis: dict[str, Any]) -> str:
     return "\n".join(lines) or "(no form fields or buttons found)"
 
 
-def build_prompt(instruction: str, analysis: dict[str, Any]) -> str:
+def build_prompt(instruction: str, analysis: dict[str, Any], *, part: tuple[int, int] = (1, 1),
+                 earlier: list[str] | None = None) -> str:
+    """The prompt for *instruction*, or for part ``part[0]`` of ``part[1]`` of a longer one,
+    after the *earlier* parts' steps (model output, which can carry page text: fenced)."""
     from agents.llm.untrusted import fence
 
     page = f"URL: {analysis.get('url')}\nTitle: {analysis.get('page_title') or ''}\n\nElements:\n{element_list(analysis)}"
-    return (f"Test description from the user:\n{instruction.strip()[:MAX_INSTRUCTION]}\n\n"
-            f"The page the test starts on:\n{fence('page', page)}")
+    which = f" (part {part[0]} of {part[1]}: turn only this part into steps)" if part[1] > 1 else ""
+    prompt = f"Test description from the user{which}:\n{instruction.strip()[:MAX_INSTRUCTION]}\n\n"
+    if earlier:
+        prompt += ("Steps already written for the earlier parts. The test runs them first, so continue from where "
+                   "they leave the browser (it may be on another page by now):\n"
+                   f"{fence('earlier steps', chr(10).join(earlier[-MAX_EARLIER_STEPS:]))}\n\n")
+    return prompt + f"The page the test starts on:\n{fence('page', page)}"
+
+
+# A description longer than this is drafted in parts: one answer for all of it
+# can outgrow the model's token limit and be cut off mid-JSON
+PART_CHARS = 600
+MAX_EARLIER_STEPS = 20  # of the steps so far, shown to a later part
+_QUOTES = '"“”'
+
+
+def _cuts(text: str, marks: str) -> list[int]:
+    """Where *text* may be cut: after one of *marks* followed by white space, or after
+    a line break; never inside quotes (unless the quotes do not pair up)."""
+    paired = text.count('"') % 2 == 0 and text.count("“") == text.count("”")
+    cuts, quoted = [], False
+    for i, ch in enumerate(text[:-1]):
+        if paired and ch in _QUOTES:
+            quoted = (not quoted) if ch == '"' else ch == "“"
+        elif not quoted and (ch == "\n" or (ch in marks and text[i + 1].isspace())):
+            cuts.append(i + 1)
+    return cuts
+
+
+def _pieces(text: str, marks: str) -> list[str]:
+    bounds = [0, *_cuts(text, marks), len(text)]
+    return [piece for a, b in itertools.pairwise(bounds) if (piece := text[a:b].strip())]
+
+
+def split_description(text: str, limit: int = PART_CHARS) -> list[str]:
+    """*text* as parts of at most *limit* characters, cut between sentences.  A single
+    sentence longer than *limit* is a part of its own (``halve`` cuts it if it must)."""
+    text = text.strip()
+    if len(text) <= limit:
+        return [text]
+    parts, current = [], ""
+    for sentence in _pieces(text, ".!?"):
+        if current and len(current) + 1 + len(sentence) > limit:
+            parts.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}".strip()
+    return [*parts, current]
+
+
+def halve(text: str) -> tuple[str, str] | None:
+    """*text* cut in two near its middle, between sentences, else between clauses; None if it cannot be."""
+    for marks in (".!?", ",;"):
+        if cuts := _cuts(text, marks):
+            middle = min(cuts, key=lambda cut: abs(cut - len(text) / 2))
+            return text[:middle].strip(), text[middle:].strip()
+    return None
 
 
 def parse_answer(data: Any) -> tuple[str, list[Any], list[str]]:
@@ -246,19 +305,81 @@ def parse_answer(data: Any) -> tuple[str, list[Any], list[str]]:
             [str(x)[:200] for x in not_covered if x] if isinstance(not_covered, list) else [])
 
 
+class NoStepsError(ValueError):
+    """The model answered, but with no steps."""
+
+
+def _step_words(step: Any) -> str:
+    if not isinstance(step, dict):
+        return str(step)[:200]
+    words = step.get("description") or " ".join(str(step.get(k) or "") for k in ("action", "target", "value"))
+    return str(words).strip()[:200]
+
+
 async def draft_with_model(instruction: str, analysis: dict[str, Any], llm: Any, *, timeout: float) -> dict[str, Any]:
+    """Steps for *instruction* from the model.
+
+    A long description goes in parts (``split_description``), in order, each told
+    the steps written so far.  A part whose answer is cut off even with the
+    client's larger retry is halved and asked again, down to one clause.  All
+    parts share *timeout*.  Steps past ``MAX_STEPS`` are listed in not_covered."""
     import asyncio
 
+    from agents.llm.exceptions import LLMTruncatedError
     from agents.llm.schemas import LLMRequest
     from agents.llm.untrusted import UNTRUSTED_RULE
 
-    request = LLMRequest(prompt=build_prompt(instruction, analysis), system_instruction=f"{SYSTEM}\n{UNTRUSTED_RULE}",
-                         temperature=0.1, max_tokens=1800)
-    data = await asyncio.wait_for(llm.generate_json(request), timeout=timeout)
-    name, steps, not_covered = parse_answer(data)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    pending = split_description(instruction)
+    name, steps, not_covered, done = "", [], [], 0
+    while pending:
+        part, remaining = pending.pop(0), deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError(f"no time left for part {done + 1} of the description")
+        prompt = build_prompt(part, analysis, part=(done + 1, done + 1 + len(pending)),
+                              earlier=[f"{n}. {_step_words(s)}" for n, s in enumerate(steps, 1)])
+        request = LLMRequest(prompt=prompt, system_instruction=f"{SYSTEM}\n{UNTRUSTED_RULE}",
+                             temperature=0.1, max_tokens=1800)
+        try:
+            data = await asyncio.wait_for(llm.generate_json(request), timeout=remaining)
+        except LLMTruncatedError:
+            halves = halve(part)
+            if halves is None:
+                raise
+            pending[:0] = halves
+            continue
+        part_name, part_steps, part_not_covered = parse_answer(data)
+        name, done = name or part_name, done + 1
+        steps += part_steps
+        not_covered += part_not_covered
     if not steps:
-        raise ValueError("the model returned no steps")
-    return {"name": name, "steps": steps, "not_covered": not_covered}
+        raise NoStepsError("the model returned no steps")
+    over = [f"Past the {MAX_STEPS}-step limit of one test: {_step_words(s)}" for s in steps[MAX_STEPS:]]
+    return {"name": name, "steps": steps[:MAX_STEPS], "not_covered": not_covered + over}
+
+
+def model_failure(exc: BaseException, *, timeout: float) -> str:
+    """Why asking the model failed, in words a tester can act on."""
+    from agents.llm import exceptions as llm_errors
+
+    reasons: list[tuple[type[BaseException] | tuple[type[BaseException], ...], str]] = [
+        (llm_errors.LLMTruncatedError, "The AI's answer was cut off by its length limit, even after the request was "
+                                       "split into smaller parts; shorter sentences usually fix it."),
+        (llm_errors.LLMResponseError, "The AI answered in a form TestSphere could not read."),
+        ((TimeoutError, llm_errors.LLMTimeoutError), f"The AI took longer than {timeout:.0f} s to answer."),
+        (llm_errors.LLMRateLimitError, "The AI service is busy (its rate limit was reached); try again in a minute."),
+        (llm_errors.LLMBudgetExceededError, "This server's AI budget is used up for now."),
+        (llm_errors.LLMAuthenticationError, "The AI service refused this server's credentials; the administrator "
+                                            "must update the API key."),
+        (llm_errors.LLMConfigurationError, "The AI service is not set up correctly on this server."),
+        ((llm_errors.LLMConnectionError, llm_errors.LLMProviderError), "The AI service could not be reached or "
+                                                                       "failed; try again shortly."),
+        (NoStepsError, "The AI returned no steps for this description."),
+        (llm_errors.LLMError, "The AI service failed."),
+    ]
+    return next((words for kinds, words in reasons if isinstance(exc, kinds)),
+                "Something unexpected went wrong while asking the AI.")
 
 
 def draft_with_rules(instruction: str, analysis: dict[str, Any]) -> dict[str, Any]:

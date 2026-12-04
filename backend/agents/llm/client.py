@@ -36,10 +36,15 @@ from agents.llm.exceptions import (
     LLMRateLimitError,
     LLMRequestValidationError,
     LLMResponseError,
+    LLMTruncatedError,
 )
 from agents.llm.schemas import LLMRequest, LLMResponse
 
 logger = logging.getLogger(__name__)
+
+# A cut-off JSON answer is asked for again with twice its token limit, up to
+# this (the smallest output limit among OpenAI-compatible models)
+MAX_RETRY_TOKENS = 4096
 
 
 class LLMClient(ABC):
@@ -474,13 +479,16 @@ class LLMClientSession:
         except LLMResponseError as exc:
             # One more try, telling the model what was wrong: a cut-off answer
             # (max_tokens) or stray prose often succeeds when asked again
-            why = ("Your answer was cut off before the JSON ended" if response.finish_reason == "length"
+            cut_off = isinstance(exc, LLMTruncatedError)
+            why = ("Your answer was cut off before the JSON ended" if cut_off
                    else f"Your answer was not one valid JSON object ({str(exc)[:200]})")
             logger.info("Asking the model again for valid JSON: %s", why)
-            retry = request.model_copy(update={
+            update: dict[str, object] = {
                 "prompt": f"{request.prompt}\n\n{why}. Answer again with ONLY one complete, valid JSON "
-                          "object (shorter if needed), nothing else."})
-            return _json_object(await self.generate(retry))
+                          "object (shorter if needed), nothing else."}
+            if cut_off and request.max_tokens:  # room to finish, not only a request to be brief
+                update["max_tokens"] = min(request.max_tokens * 2, MAX_RETRY_TOKENS)
+            return _json_object(await self.generate(request.model_copy(update=update)))
 
     async def complete(
         self,
@@ -525,11 +533,16 @@ def _json_object(response) -> dict:
     from agents.llm.parser import loads_json_object
 
     text = response.content.strip()
+    cut_off = response.finish_reason == "length"  # the token limit ended it, not the model
     if not text:
-        raise LLMResponseError("Cannot parse JSON from empty response.", provider=response.provider)
+        error = LLMTruncatedError if cut_off else LLMResponseError
+        raise error("Cannot parse JSON from empty response.", provider=response.provider)
     try:
         data = loads_json_object(text)
     except json.JSONDecodeError as exc:
+        if cut_off:
+            raise LLMTruncatedError("The answer was cut off by its token limit before the JSON ended.",
+                                    provider=response.provider) from exc
         raise LLMResponseError(f"Response is not valid JSON: {exc}", provider=response.provider) from exc
     if not isinstance(data, dict):
         raise LLMResponseError(f"Expected a JSON object, got {type(data).__name__}.", provider=response.provider)

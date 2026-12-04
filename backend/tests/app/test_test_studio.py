@@ -203,7 +203,7 @@ def test_draft_with_a_model(client, project, monkeypatch):
 def test_a_failing_model_falls_back_and_says_why(client, project, monkeypatch):
     use_model(monkeypatch, FakeLLM(error=TimeoutError()))
     body = client.post(f"/projects/{project['id']}/studio/draft", json={"instruction": "log in"}).json()
-    assert body["source"] == "rules" and "TimeoutError" in body["note"]
+    assert body["source"] == "rules" and "took longer than" in body["note"] and "TimeoutError" not in body["note"]
     assert body["steps"]
 
 

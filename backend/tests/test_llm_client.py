@@ -585,17 +585,18 @@ class _Scripted:
         from agents.llm.config import LLMConfig
         from agents.llm.schemas import LLMResponse
 
-        prompts = []
+        prompts, requests = [], []
 
         class Provider(LLMClient):
             async def generate(self, request):
                 prompts.append(request.prompt)
+                requests.append(request)
                 content, finish = answers.pop(0)
                 return LLMResponse(content=content, model="m", provider="mock", finish_reason=finish)
 
         config = LLMConfig(provider="mock", model="m", max_retries=0)
         session = LLMClientSession(Provider(config), config)
-        session.prompts = prompts
+        session.prompts, session.requests = prompts, requests
         return session
 
 
@@ -617,3 +618,35 @@ async def test_a_second_bad_answer_still_raises():
     with pytest.raises(LLMResponseError):
         await client.generate_json(LLMRequest(prompt="plan"))
     assert len(client.prompts) == 2 and "not one valid JSON object" in client.prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_answer_gets_twice_the_room_when_asked_again():
+    from agents.llm.schemas import LLMRequest
+
+    client = _Scripted([('{"tests": [{"name": "lo', "length"), ('{"tests": []}', "stop")])
+    await client.generate_json(LLMRequest(prompt="plan", max_tokens=1800))
+    assert [r.max_tokens for r in client.requests] == [1800, 3600]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_cut_off_twice_raises_a_truncation_error():
+    from agents.llm.exceptions import LLMResponseError, LLMTruncatedError
+    from agents.llm.schemas import LLMRequest
+
+    client = _Scripted([('{"tests": [{"na', "length"), ('{"tests": [{"name": "lo', "length")])
+    with pytest.raises(LLMTruncatedError) as caught:
+        await client.generate_json(LLMRequest(prompt="plan", max_tokens=1800))
+    assert isinstance(caught.value, LLMResponseError)  # existing handlers still catch it
+
+
+@pytest.mark.asyncio
+async def test_garbled_but_complete_answers_are_not_called_cut_off():
+    from agents.llm.exceptions import LLMResponseError, LLMTruncatedError
+    from agents.llm.schemas import LLMRequest
+
+    client = _Scripted([("not json", "stop"), ("still not json", "stop")])
+    with pytest.raises(LLMResponseError) as caught:
+        await client.generate_json(LLMRequest(prompt="plan", max_tokens=1800))
+    assert not isinstance(caught.value, LLMTruncatedError)
+    assert [r.max_tokens for r in client.requests] == [1800, 1800]

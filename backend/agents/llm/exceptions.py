@@ -160,6 +160,15 @@ class LLMResponseError(LLMError):
     """
 
 
+class LLMTruncatedError(LLMResponseError):
+    """Raised when the answer was cut off by its token limit before the JSON ended.
+
+    A subclass of ``LLMResponseError``, so existing handlers still catch it; a
+    caller that can ask for less at a time (fewer steps, a shorter part) can
+    catch this one alone.
+    """
+
+
 class LLMParsingError(LLMResponseError):
     """Raised when the LLM response content cannot be parsed as JSON.
 

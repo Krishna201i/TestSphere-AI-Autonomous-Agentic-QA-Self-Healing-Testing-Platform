@@ -184,8 +184,9 @@ async def draft_test(project_id: int, body: DraftRequest, db: Store = Depends(ge
                                                   timeout=settings.PIPELINE_AI_PLANNER_TIMEOUT)
             source = "ai"
         except Exception as exc:  # noqa: BLE001 - the rule-based planner answers instead, and says why
-            logger.warning("Test Studio model draft failed: %s", exc)
-            note = f"The AI model could not answer ({type(exc).__name__}); the rule-based planner wrote these steps."
+            logger.warning("Test Studio model draft failed: %s: %s", type(exc).__name__, exc)
+            note = (f"{studio.model_failure(exc, timeout=settings.PIPELINE_AI_PLANNER_TIMEOUT)} The rule-based "
+                    "planner wrote these steps instead; it understands short, simple sentences only.")
     else:
         note = "No AI model is configured (LLM_PROVIDER=mock): the rule-based planner wrote these steps."
     if draft is None:
@@ -332,8 +333,9 @@ async def suggest_flows(project_id: int, body: SuggestRequest | None = None, db:
                                                    timeout=settings.PIPELINE_AI_PLANNER_TIMEOUT)
             source = "ai"
         except Exception as exc:  # noqa: BLE001 - the rules answer instead, and say why
-            logger.warning("Flow suggestions from the model failed: %s", exc)
-            note = f"The AI model could not answer ({type(exc).__name__}); these come from your routes and page."
+            logger.warning("Flow suggestions from the model failed: %s: %s", type(exc).__name__, exc)
+            note = (f"{studio.model_failure(exc, timeout=settings.PIPELINE_AI_PLANNER_TIMEOUT)} These suggestions "
+                    "come from your routes and page instead.")
     else:
         note = "No AI model is configured: these come from your routes and the page."
     if flows is None:
