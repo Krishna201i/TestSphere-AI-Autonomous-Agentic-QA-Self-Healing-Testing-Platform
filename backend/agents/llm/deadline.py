@@ -11,7 +11,11 @@ import time
 from collections.abc import Iterator
 from contextvars import ContextVar
 
-from agents.llm.exceptions import LLMTimeoutError
+from agents.llm.exceptions import LLMDeadlineError
+
+# Below this much time left a request cannot usefully start: the OS clock ticks
+# coarsely (15.6 ms on Windows), so timers fire early and "a few ms left" is spent.
+MIN_USEFUL_S = 0.05
 
 _deadline: ContextVar[float | None] = ContextVar("llm_deadline", default=None)
 
@@ -37,6 +41,6 @@ def remaining() -> float | None:
 def check(provider: str) -> float | None:
     """The seconds left; raises ``LLMTimeoutError`` when none are."""
     left = remaining()
-    if left is not None and left <= 0:
-        raise LLMTimeoutError("No time left before the caller's deadline.", provider=provider)
+    if left is not None and left <= MIN_USEFUL_S:
+        raise LLMDeadlineError("No time left before the caller's deadline.", provider=provider)
     return left

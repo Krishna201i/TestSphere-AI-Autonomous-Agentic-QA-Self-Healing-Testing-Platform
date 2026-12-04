@@ -37,6 +37,7 @@ from agents.llm.exceptions import (
     LLMAuthenticationError,
     LLMConfigurationError,
     LLMConnectionError,
+    LLMDeadlineError,
     LLMError,
     LLMProviderError,
     LLMRateLimitError,
@@ -119,11 +120,10 @@ class ChainProvider(LLMClient):
             deadline.check("chain")
             try:
                 response = await provider.generate(request)
+            except LLMDeadlineError:
+                raise  # the caller's budget ran out, not the provider's fault: no bench, no further links
             except LLMError as exc:
-                left = deadline.remaining()
-                # The caller's budget ran out, not the provider's fault: leave it unbenched
-                spent = isinstance(exc, LLMTimeoutError) and left is not None and left <= 0
-                seconds = 0.0 if spent else bench_seconds(exc)
+                seconds = bench_seconds(exc)
                 if seconds:
                     bench(name, seconds)
                 level = logging.WARNING if isinstance(exc, LLMAuthenticationError) else logging.INFO

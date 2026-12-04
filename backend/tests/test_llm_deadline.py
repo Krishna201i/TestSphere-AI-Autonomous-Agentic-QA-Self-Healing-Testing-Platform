@@ -11,7 +11,7 @@ import pytest
 from agents.llm import deadline
 from agents.llm.client import LLMClient, LLMClientSession
 from agents.llm.config import LLMConfig
-from agents.llm.exceptions import LLMRateLimitError, LLMTimeoutError
+from agents.llm.exceptions import LLMDeadlineError, LLMRateLimitError, LLMTimeoutError
 from agents.llm.providers import chain as chain_mod
 from agents.llm.providers.api import APIProvider
 from agents.llm.providers.chain import ChainProvider, benched_for
@@ -133,3 +133,16 @@ async def test_tasks_started_inside_inherit_the_deadline():
         results = await asyncio.gather(session.generate(REQUEST), session.generate(REQUEST), return_exceptions=True)
     assert all(isinstance(r, LLMTimeoutError) for r in results)
     assert time.monotonic() - started < 1.5
+
+
+async def test_a_spent_deadline_ends_the_retries_quietly_and_keeps_the_real_cause(caplog):
+    provider = _SlowTimeouts()
+    with caplog.at_level("INFO"), deadline.within(1.2), pytest.raises(LLMDeadlineError) as caught:
+        await LLMClientSession(provider).generate(REQUEST)
+    assert isinstance(caught.value.__cause__, LLMTimeoutError)
+    assert not isinstance(caught.value.__cause__, LLMDeadlineError)
+    assert str(caught.value.__cause__) == "slow"
+    # the first real timeout is logged as a retry; running out of time is not, and nothing says "giving up"
+    noisy = [r for r in caplog.records if "No time left" in r.getMessage() or "giving up" in r.getMessage()]
+    assert noisy == []
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]

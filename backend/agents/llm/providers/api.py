@@ -47,6 +47,7 @@ from agents.llm.config import REASONING_ALLOWANCE, LLMConfig
 from agents.llm.exceptions import (
     LLMAuthenticationError,
     LLMConnectionError,
+    LLMDeadlineError,
     LLMProviderError,
     LLMRateLimitError,
     LLMRequestValidationError,
@@ -305,8 +306,8 @@ class APIProvider(LLMClient):
             # The whole exchange (every retry-POST) ends with the deadline, whatever the transport enforces
             response = await asyncio.wait_for(exchange(), left)
         except (httpx.TimeoutException, TimeoutError) as exc:
-            raise LLMTimeoutError(
-                f"API request timed out after {timeout:.0f}s.",
+            raise (LLMDeadlineError if left is not None and left < self._config.timeout else LLMTimeoutError)(
+                f"API request timed out after {timeout:.1f}s.",
                 provider=self._label,
             ) from exc
         except httpx.RequestError as exc:

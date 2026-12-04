@@ -32,6 +32,7 @@ from agents.llm.budget import current_budget
 from agents.llm.config import LLMConfig
 from agents.llm.exceptions import (
     LLMBudgetExceededError,
+    LLMDeadlineError,
     LLMError,
     LLMProviderError,
     LLMRateLimitError,
@@ -393,6 +394,11 @@ class LLMClientSession:
                 return response
 
             except LLMError as exc:
+                if isinstance(exc, LLMDeadlineError):
+                    # Out of time: stop quietly, chained from the last real failure so its cause survives
+                    if last_error is not None and exc.__cause__ is None:
+                        raise exc from last_error
+                    raise
                 last_error = exc
 
                 if not exc.is_retryable:

@@ -80,6 +80,18 @@ class LLMTimeoutError(LLMError):
         return True
 
 
+class LLMDeadlineError(LLMTimeoutError):
+    """The caller's deadline ran out (not the provider's timeout).
+
+    Never retried and never held against a provider: the budget was the
+    caller's.  The decision rests on this type, not on comparing clocks.
+    """
+
+    @property
+    def is_retryable(self) -> bool:
+        return False
+
+
 class LLMRateLimitError(LLMError):
     """Raised when the LLM provider returns a rate-limit response.
 
