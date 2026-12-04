@@ -125,6 +125,10 @@ class Settings(BaseSettings):
     # Application settings
     APP_NAME: str = "TestSphere-AI Backend"
     APP_ENV: str = Field(default_factory=lambda: os.getenv("APP_ENV", "development"))
+    # The interactive API docs and the OpenAPI map of every endpoint: in
+    # development only by default (in production they hand out the attack surface)
+    API_DOCS: bool = Field(default_factory=lambda: os.getenv(
+        "API_DOCS", str(os.getenv("APP_ENV", "development") == "development")).lower() in ("true", "1"))
     API_V1_PREFIX: str = "/api/v1"
     DEBUG: bool = Field(default_factory=lambda: os.getenv("DEBUG", "false").lower() in ("true", "1"))
 
