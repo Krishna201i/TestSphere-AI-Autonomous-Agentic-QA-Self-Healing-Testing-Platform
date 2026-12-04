@@ -245,101 +245,98 @@ def _step(action: str, target: str | None = None, value: str | None = None, sour
     return {"action": action, "target": target, "value": value, "description": source[:160]}
 
 
-def _statement_steps(stmt: str, variables: dict[str, str]) -> list[dict[str, Any]] | None:
-    """Steps for one statement; None when it cannot be imported."""
-    src = " ".join(stmt.split())
-    s = re.sub(r"^await\s+", "", src)
+Steps = list[dict[str, Any]] | None  # None: the statement cannot be imported
 
-    # const login = page.getByRole('button', { name: 'Log in' })
-    m = re.match(r"^(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:await\s+)?page(\..+)$", s)
-    if m:
-        calls = _calls(m.group(2))
-        selector, rest = _locator(calls or [], variables)
-        if selector and not rest:
-            variables[m.group(1)] = selector
-            return []
-        return None
 
-    # expect(...).[not.]toX(...)
-    m = re.match(r"^expect\s*\((.*)\)\s*(\..+)$", s)
-    if m:
-        subject, chain = m.group(1).strip(), _calls(m.group(2))
-        if not chain:
-            return None
-        negated = chain[0][0] == "not"
-        if negated:
-            chain = chain[1:]
-        if len(chain) != 1:
-            return None
-        matcher, arg = chain[0]
-        args = _args(arg or "")
-        if subject == "page":
-            if matcher == "toHaveURL" and args:
-                literal = _unquote(args[0])
-                if literal is not None and not negated:
-                    return [_step("ASSERT_URL_EQUALS" if re.match(r"^https?://", literal) else "ASSERT_URL",
-                                  value=literal, source=src)]
-                rx = re.fullmatch(r"/((?:\\.|[^/\\])+)/[a-z]*", args[0].strip())
-                if rx and not negated and re.fullmatch(r"[\w\-./]+", rx.group(1).replace("\\/", "/").replace("\\.", ".")):
-                    return [_step("ASSERT_URL", value=rx.group(1).replace("\\/", "/").replace("\\.", "."), source=src)]
-                return None
-            if matcher == "toHaveTitle" and args and not negated:
-                literal = _unquote(args[0])
-                return None if literal is None else [_step("ASSERT_CONTAINS_TEXT", "head > title", literal, src)]
-            return None
-        target = variables.get(subject)
-        if target is None and subject.startswith("page."):
-            target, rest = _locator(_calls(subject[4:]) or [], variables)
-            if rest:
-                return None
-        if target is None:
-            return None
-        action = _NEGATED.get(matcher) if negated else _ASSERTS.get(matcher)
-        if action is None:
-            return None
-        value = None
-        if action in ("ASSERT_HAS_TEXT", "ASSERT_CONTAINS_TEXT", "ASSERT_VALUE"):
-            value = _unquote(args[0]) if args else None
-            if value is None:
-                return None
-        return [_step(action, target, value, src)]
+def _declaration(name: str, chain: str, variables: dict[str, str]) -> Steps:
+    """``const login = page.getByRole(...)``: remember the locator, no step."""
+    selector, rest = _locator(_calls(chain) or [], variables)
+    if selector and not rest:
+        variables[name] = selector
+        return []
+    return None
 
-    # page.goto / reload / goBack / waitForTimeout / keyboard.press / locator actions
-    m = re.match(r"^([A-Za-z_]\w*)(\..+)$", s)
-    if not m:
+
+def _page_expectation(matcher: str, args: list[str], negated: bool, src: str) -> Steps:
+    """``expect(page).toHaveURL(...)`` / ``.toHaveTitle(...)``."""
+    if matcher == "toHaveURL" and args:
+        literal = _unquote(args[0])
+        if literal is not None and not negated:
+            return [_step("ASSERT_URL_EQUALS" if re.match(r"^https?://", literal) else "ASSERT_URL",
+                          value=literal, source=src)]
+        rx = re.fullmatch(r"/((?:\\.|[^/\\])+)/[a-z]*", args[0].strip())
+        if rx and not negated and re.fullmatch(r"[\w\-./]+", rx.group(1).replace("\\/", "/").replace("\\.", ".")):
+            return [_step("ASSERT_URL", value=rx.group(1).replace("\\/", "/").replace("\\.", "."), source=src)]
         return None
-    calls = _calls(m.group(2))
-    if not calls:
+    if matcher == "toHaveTitle" and args and not negated:
+        literal = _unquote(args[0])
+        return None if literal is None else [_step("ASSERT_CONTAINS_TEXT", "head > title", literal, src)]
+    return None
+
+
+def _expectation(subject: str, chain_src: str, variables: dict[str, str], src: str) -> Steps:
+    """``expect(subject).[not.]toX(...)``."""
+    chain = _calls(chain_src)
+    if not chain:
         return None
-    if m.group(1) != "page":
-        if m.group(1) not in variables:
+    negated = chain[0][0] == "not"
+    if negated:
+        chain = chain[1:]
+    if len(chain) != 1:
+        return None
+    matcher, arg = chain[0]
+    args = _args(arg or "")
+    if subject == "page":
+        return _page_expectation(matcher, args, negated, src)
+    target = variables.get(subject)
+    if target is None and subject.startswith("page."):
+        target, rest = _locator(_calls(subject[4:]) or [], variables)
+        if rest:
             return None
-        target, rest = variables[m.group(1)], calls
-    else:
-        name, arg = calls[0]
-        args = _args(arg or "")
-        if name == "goto" and args:
-            url = _unquote(args[0])
-            return None if url is None else [_step("NAVIGATE", value=url, source=src)]
-        if name == "reload":
-            return [_step("RELOAD", source=src)]
-        if name == "goBack":
-            return [_step("GO_BACK", source=src)]
-        if name == "waitForTimeout" and args and args[0].strip().isdigit():
-            return [_step("WAIT", value=args[0].strip(), source=src)]
-        if name in ("waitForLoadState", "waitForURL"):
-            return [_step("WAIT", source=src)]
-        if name == "keyboard" and len(calls) == 2 and calls[1][0] == "press":
-            key = _unquote(_args(calls[1][1] or "")[0]) if calls[1][1] else None
-            return None if key is None else [_step("PRESS", value=key, source=src)]
-        if name in ("click", "fill", "check", "uncheck", "hover", "selectOption", "press", "type", "dblclick") and args:
-            # Old-style page.click('#sel'), page.fill('#sel', 'value')
-            sel = _unquote(args[0])
-            if sel is None:
-                return None
-            target, rest = sel, [(name, ", ".join(args[1:]))]
-        else:
-            target, rest = _locator(calls, variables)
+    if target is None:
+        return None
+    action = _NEGATED.get(matcher) if negated else _ASSERTS.get(matcher)
+    if action is None:
+        return None
+    value = None
+    if action in ("ASSERT_HAS_TEXT", "ASSERT_CONTAINS_TEXT", "ASSERT_VALUE"):
+        value = _unquote(args[0]) if args else None
+        if value is None:
+            return None
+    return [_step(action, target, value, src)]
+
+
+_OLD_STYLE = ("click", "fill", "check", "uncheck", "hover", "selectOption", "press", "type", "dblclick")
+
+
+def _page_call(calls: list[tuple[str, str | None]], variables: dict[str, str], src: str,
+               ) -> Steps | tuple[str | None, list[tuple[str, str | None]]]:
+    """``page.goto(...)`` and the other page-level steps, or the locator and the
+    calls left on it (``page.getByRole(...).click()``, old-style ``page.click('#sel')``)."""
+    name, arg = calls[0]
+    args = _args(arg or "")
+    if name == "goto" and args:
+        url = _unquote(args[0])
+        return None if url is None else [_step("NAVIGATE", value=url, source=src)]
+    if name == "reload":
+        return [_step("RELOAD", source=src)]
+    if name == "goBack":
+        return [_step("GO_BACK", source=src)]
+    if name == "waitForTimeout" and args and args[0].strip().isdigit():
+        return [_step("WAIT", value=args[0].strip(), source=src)]
+    if name in ("waitForLoadState", "waitForURL"):
+        return [_step("WAIT", source=src)]
+    if name == "keyboard" and len(calls) == 2 and calls[1][0] == "press":
+        key = _unquote(_args(calls[1][1] or "")[0]) if calls[1][1] else None
+        return None if key is None else [_step("PRESS", value=key, source=src)]
+    if name in _OLD_STYLE and args:
+        sel = _unquote(args[0])
+        return None if sel is None else (sel, [(name, ", ".join(args[1:]))])
+    return _locator(calls, variables)
+
+
+def _locator_action(target: str | None, rest: list[tuple[str, str | None]], src: str) -> Steps:
+    """The one action called on a locator: ``.click()``, ``.fill('x')``, ..."""
     if not target or len(rest) != 1:
         return None
     name, arg = rest[0]
@@ -353,6 +350,25 @@ def _statement_steps(stmt: str, variables: dict[str, str]) -> list[dict[str, Any
         if value is None:
             return None
     return [_step(action, target, value, src)]
+
+
+def _statement_steps(stmt: str, variables: dict[str, str]) -> Steps:
+    """Steps for one statement; None when it cannot be imported."""
+    src = " ".join(stmt.split())
+    s = re.sub(r"^await\s+", "", src)
+    if m := re.match(r"^(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:await\s+)?page(\..+)$", s):
+        return _declaration(m.group(1), m.group(2), variables)
+    if m := re.match(r"^expect\s*\((.*)\)\s*(\..+)$", s):
+        return _expectation(m.group(1).strip(), m.group(2), variables, src)
+    # page.goto / reload / goBack / waitForTimeout / keyboard.press / locator actions
+    m = re.match(r"^([A-Za-z_]\w*)(\..+)$", s)
+    calls = _calls(m.group(2)) if m else None
+    if not calls:
+        return None
+    if m.group(1) != "page":
+        return _locator_action(variables[m.group(1)], calls, src) if m.group(1) in variables else None
+    got = _page_call(calls, variables, src)
+    return _locator_action(*got, src) if isinstance(got, tuple) else got
 
 
 def parse_spec(text: str, filename: str = "spec.ts") -> dict[str, Any]:
