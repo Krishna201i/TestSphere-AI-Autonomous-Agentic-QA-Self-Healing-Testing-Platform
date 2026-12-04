@@ -106,25 +106,45 @@ def test_a_short_description_is_one_request_with_the_prompt_unchanged():
     assert [r.prompt for r in model.requests] == [studio.build_prompt("log in and see Products", ANALYSIS)]
 
 
-def test_a_long_description_is_drafted_part_by_part_in_order():
+def test_a_long_description_is_drafted_in_parts_kept_in_order():
     model = PartModel()
     draft = asyncio.run(studio.draft_with_model(LONG, ANALYSIS, model, timeout=5))
     parts = studio.split_description(LONG)
-    assert [_part_of(r.prompt) for r in model.requests] == parts
+    assert sorted(_part_of(r.prompt) for r in model.requests) == sorted(parts)
     assert [s["value"] for s in draft["steps"]] == [p[:40] for p in parts]
     assert draft["name"] == f"named after {parts[0][:10]}"
-    later = model.requests[1].prompt
-    assert f"part 2 of {len(parts)}" in later
-    earlier = later.split("<<<UNTRUSTED earlier steps>>>", 1)[1].split("<<<END UNTRUSTED>>>", 1)[0]
-    assert f"1. 0: {parts[0][:150]}" in earlier  # the steps so far, fenced: model output can carry page text
+    second = next(r.prompt for r in model.requests if _part_of(r.prompt) == parts[1])
+    assert f"part 2 of {len(parts)}" in second
+    assert parts[0] in second  # what the test does before this part, so it continues from there
+
+
+def test_parts_are_asked_at_the_same_time_not_one_after_another():
+    started = time.monotonic()
+    draft = asyncio.run(studio.draft_with_model(LONG, ANALYSIS, PartModel(delay=0.3), timeout=0.6))
+    assert len(draft["steps"]) == len(studio.split_description(LONG))
+    assert time.monotonic() - started < 0.6  # three parts in sequence would take 0.9 s
 
 
 def test_a_part_the_model_cannot_finish_is_halved_until_it_can():
-    model = PartModel(cut_over=150)
-    draft = asyncio.run(studio.draft_with_model(LONG, ANALYSIS, model, timeout=5))
-    covered = [_part_of(r.prompt) for r in model.requests if len(_part_of(r.prompt)) <= 150]
-    assert _words(" ".join(covered)) == _words(LONG)
-    assert len(draft["steps"]) == len(covered)
+    draft = asyncio.run(studio.draft_with_model(LONG, ANALYSIS, PartModel(cut_over=150), timeout=5))
+    drafted = [s["description"].split(": ", 1)[1] for s in draft["steps"]]
+    assert all(len(d) <= 150 for d in drafted)
+    assert _words(" ".join(drafted)) == _words(LONG)  # every word, in the description's order
+
+
+def test_a_part_that_fails_is_listed_with_why_and_the_others_are_kept():
+    class OnePartBusy(PartModel):
+        async def generate_json(self, request):
+            if "Logout" in _part_of(request.prompt):
+                raise LLMRateLimitError("slow down")
+            return await super().generate_json(request)
+
+    parts = studio.split_description(LONG)
+    draft = asyncio.run(studio.draft_with_model(LONG, ANALYSIS, OnePartBusy(), timeout=5))
+    busy = [p for p in parts if "Logout" in p]
+    assert len(draft["steps"]) == len(parts) - len(busy)
+    notes = [n for n in draft["not_covered"] if n.startswith("Not drafted")]
+    assert len(notes) == len(busy) and "busy" in notes[0] and busy[0] in notes[0]
 
 
 def test_a_sentence_too_long_to_halve_raises_the_cut_off():
@@ -144,7 +164,7 @@ def test_steps_past_the_limit_are_listed_not_dropped():
 def test_all_parts_share_one_time_budget():
     started = time.monotonic()
     with pytest.raises(TimeoutError):
-        asyncio.run(studio.draft_with_model(LONG, ANALYSIS, PartModel(delay=0.3), timeout=0.5))
+        asyncio.run(studio.draft_with_model(LONG, ANALYSIS, PartModel(delay=2), timeout=0.3))
     assert time.monotonic() - started < 1.0
 
 

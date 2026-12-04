@@ -29,9 +29,12 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
+
+logger = logging.getLogger(__name__)
 
 MAX_STEPS = 60  # a description at MAX_INSTRUCTION length can need about 50
 MAX_INSTRUCTION = 2000
@@ -228,25 +231,25 @@ def element_list(analysis: dict[str, Any]) -> str:
 
 
 def build_prompt(instruction: str, analysis: dict[str, Any], *, part: tuple[int, int] = (1, 1),
-                 earlier: list[str] | None = None) -> str:
-    """The prompt for *instruction*, or for part ``part[0]`` of ``part[1]`` of a longer one,
-    after the *earlier* parts' steps (model output, which can carry page text: fenced)."""
+                 earlier: str = "") -> str:
+    """The prompt for *instruction*, or for part ``part[0]`` of ``part[1]`` of a longer
+    one, told what the *earlier* parts of the description do before it."""
     from agents.llm.untrusted import fence
 
     page = f"URL: {analysis.get('url')}\nTitle: {analysis.get('page_title') or ''}\n\nElements:\n{element_list(analysis)}"
     which = f" (part {part[0]} of {part[1]}: turn only this part into steps)" if part[1] > 1 else ""
     prompt = f"Test description from the user{which}:\n{instruction.strip()[:MAX_INSTRUCTION]}\n\n"
     if earlier:
-        prompt += ("Steps already written for the earlier parts. The test runs them first, so continue from where "
-                   "they leave the browser (it may be on another page by now):\n"
-                   f"{fence('earlier steps', chr(10).join(earlier[-MAX_EARLIER_STEPS:]))}\n\n")
+        prompt += ("What the test does before this part (written as steps separately; do not repeat it). "
+                   "Continue from where it leaves the browser, which may be on another page by now:\n"
+                   f"{earlier.strip()}\n\n")
     return prompt + f"The page the test starts on:\n{fence('page', page)}"
 
 
-# A description longer than this is drafted in parts: one answer for all of it
-# can outgrow the model's token limit and be cut off mid-JSON
+# A description longer than this is drafted in parts, asked at the same time:
+# one answer for all of it can outgrow the model's token limit, and a slow model
+# writes three short answers in parallel faster than one long one
 PART_CHARS = 600
-MAX_EARLIER_STEPS = 20  # of the steps so far, shown to a later part
 _QUOTES = '"“”'
 
 
@@ -316,13 +319,30 @@ def _step_words(step: Any) -> str:
     return str(words).strip()[:200]
 
 
+Answer = tuple[str, list[Any], list[str]]  # (name, raw steps, not covered) of one part
+
+
+async def _all_of(*aws: Any) -> list[Any]:
+    """Results of *aws*, run together; each finishes (the shared deadline bounds them)
+    before the first failure, if any, is raised: no request is left running unawaited."""
+    import asyncio
+
+    results = await asyncio.gather(*aws, return_exceptions=True)
+    if failure := next((r for r in results if isinstance(r, BaseException)), None):
+        raise failure
+    return results
+
+
 async def draft_with_model(instruction: str, analysis: dict[str, Any], llm: Any, *, timeout: float) -> dict[str, Any]:
     """Steps for *instruction* from the model.
 
-    A long description goes in parts (``split_description``), in order, each told
-    the steps written so far.  A part whose answer is cut off even with the
-    client's larger retry is halved and asked again, down to one clause.  All
-    parts share *timeout*.  Steps past ``MAX_STEPS`` are listed in not_covered."""
+    A long description is split into parts (``split_description``) asked at the
+    same time, each told what the earlier parts do; their steps are joined in the
+    description's order.  A part whose answer is cut off even with the client's
+    larger retry is halved and asked again, down to one clause.  A part that still
+    fails is listed in not_covered with the reason, and the others are kept; only
+    when every part fails is the first failure raised.  All share *timeout*.  Steps
+    past ``MAX_STEPS`` are listed in not_covered."""
     import asyncio
 
     from agents.llm.exceptions import LLMTruncatedError
@@ -331,28 +351,37 @@ async def draft_with_model(instruction: str, analysis: dict[str, Any], llm: Any,
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    pending = split_description(instruction)
-    name, steps, not_covered, done = "", [], [], 0
-    while pending:
-        part, remaining = pending.pop(0), deadline - loop.time()
-        if remaining <= 0:
-            raise TimeoutError(f"no time left for part {done + 1} of the description")
-        prompt = build_prompt(part, analysis, part=(done + 1, done + 1 + len(pending)),
-                              earlier=[f"{n}. {_step_words(s)}" for n, s in enumerate(steps, 1)])
-        request = LLMRequest(prompt=prompt, system_instruction=f"{SYSTEM}\n{UNTRUSTED_RULE}",
-                             temperature=0.1, max_tokens=1800)
+
+    async def ask(part: str, position: tuple[int, int], earlier: str) -> list[Answer]:
+        request = LLMRequest(prompt=build_prompt(part, analysis, part=position, earlier=earlier),
+                             system_instruction=f"{SYSTEM}\n{UNTRUSTED_RULE}", temperature=0.1, max_tokens=1800)
         try:
-            data = await asyncio.wait_for(llm.generate_json(request), timeout=remaining)
+            return [parse_answer(await asyncio.wait_for(llm.generate_json(request),
+                                                        timeout=max(deadline - loop.time(), 0)))]
         except LLMTruncatedError:
-            halves = halve(part)
-            if halves is None:
+            if (halves := halve(part)) is None:
                 raise
-            pending[:0] = halves
+            first, second = await _all_of(ask(halves[0], position, earlier),
+                                          ask(halves[1], position, f"{earlier} {halves[0]}"))
+            return first + second
+
+    parts = split_description(instruction)
+    results = await asyncio.gather(*(ask(part, (n, len(parts)), " ".join(parts[:n - 1]))
+                                     for n, part in enumerate(parts, 1)), return_exceptions=True)
+    failures = [r for r in results if isinstance(r, BaseException)]
+    if any(not isinstance(f, Exception) for f in failures) or len(failures) == len(results):
+        raise failures[0]  # cancelled, or nothing drafted: the rule-based planner answers instead
+
+    name, steps, not_covered = "", [], []
+    for part, result in zip(parts, results, strict=True):
+        if isinstance(result, Exception):
+            logger.warning("Test Studio: part of a description not drafted: %s: %s", type(result).__name__, result)
+            not_covered.append(f"Not drafted ({model_failure(result, timeout=timeout)}): {part}")
             continue
-        part_name, part_steps, part_not_covered = parse_answer(data)
-        name, done = name or part_name, done + 1
-        steps += part_steps
-        not_covered += part_not_covered
+        for part_name, part_steps, part_not_covered in result:
+            name = name or part_name
+            steps += part_steps
+            not_covered += part_not_covered
     if not steps:
         raise NoStepsError("the model returned no steps")
     over = [f"Past the {MAX_STEPS}-step limit of one test: {_step_words(s)}" for s in steps[MAX_STEPS:]]
