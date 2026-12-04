@@ -36,6 +36,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from agents.llm import deadline
 from agents.llm.untrusted import UNTRUSTED_RULE, fence
 from app.config import settings
 
@@ -216,7 +217,8 @@ async def propose(root: Path, plan: Any, failing: dict[str, Any], *, client: Any
                              system_instruction=_SYSTEM, response_format="json",
                              reasoning="medium")
         try:
-            raw = await asyncio.wait_for(client.generate_json(request), timeout=settings.AI_FIX_TIMEOUT)
+            with deadline.within(settings.AI_FIX_TIMEOUT):  # retries and fallbacks start only with time to finish
+                raw = await asyncio.wait_for(client.generate_json(request), timeout=settings.AI_FIX_TIMEOUT)
             proposal = Proposal.model_validate(raw)
         except (TimeoutError, LLMError, ValidationError) as exc:
             note = f"the model's answer could not be used ({type(exc).__name__})"

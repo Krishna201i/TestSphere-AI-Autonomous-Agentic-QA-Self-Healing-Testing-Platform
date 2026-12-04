@@ -25,6 +25,7 @@ from urllib.parse import urljoin
 
 from agents.explorer import guardrails
 from agents.explorer.page_view import PageElement, PageView, read_page
+from agents.llm import deadline
 from agents.llm.exceptions import LLMError, LLMResponseError
 from agents.llm.schemas import LLMRequest
 from agents.llm.untrusted import UNTRUSTED_RULE, fence
@@ -158,7 +159,8 @@ class GoalExplorer:
                   f"Current page:\n{fence('page', view.describe())}\n\nYour next action (JSON):")
         request = LLMRequest(prompt=prompt, system_instruction=SYSTEM, temperature=0.1, max_tokens=400,
                              response_format="json", reasoning="low")
-        return await asyncio.wait_for(self.llm.generate_json(request), timeout=self.step_timeout)
+        with deadline.within(self.step_timeout):  # retries and fallbacks start only with time to finish
+            return await asyncio.wait_for(self.llm.generate_json(request), timeout=self.step_timeout)
 
     async def _act(self, page: Any, start_url: str, goal: str, allowed: set[str], view: PageView,
                    decision: dict[str, Any], action: str, result: ExplorationResult) -> tuple[Any, str]:

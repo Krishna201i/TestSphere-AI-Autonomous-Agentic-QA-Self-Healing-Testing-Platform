@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
+from agents.llm import deadline
 from app.api import studio as studio_api
 from app.database.session import get_store
 from app.main import app
@@ -219,3 +222,16 @@ def test_import_from_repository_needs_one(client):
     p = client.post("/projects", json={"name": "No repo", "app_url": URL}).json()
     res = client.post(f"/projects/{p['id']}/studio/import-repo", json={})
     assert res.status_code == 422 and "no repository" in res.json()["detail"]
+
+
+def test_model_flows_retries_and_fallbacks_share_the_timeout():
+    seen = []
+
+    class DeadlineSeeingLLM(FakeLLM):
+        async def generate_json(self, request):
+            seen.append(deadline.remaining())
+            return await super().generate_json(request)
+
+    asyncio.run(flow_suggest.model_flows(BLUEPRINT, ANALYSIS, DeadlineSeeingLLM(
+        {"flows": [{"name": "Pay", "risk": "high", "instruction": "Pay for the cart"}]}), timeout=30))
+    assert seen[0] is not None and 25 < seen[0] <= 30

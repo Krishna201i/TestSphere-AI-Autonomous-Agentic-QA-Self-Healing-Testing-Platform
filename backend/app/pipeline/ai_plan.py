@@ -204,16 +204,20 @@ async def ai_tests(analysis: dict[str, Any], prompt: str | None, frameworks: lis
     """Extra tests from the planner agent and a note for the plan stage (None when the planner is off)."""
     if planner is None and not enabled():
         return [], None
+    from agents.llm import deadline
+
     try:
         if planner is None:
             from agents.planner.planner import LLMTestPlanner
             from app.orchestration.orchestrator import create_platform_llm_client
 
             planner = LLMTestPlanner(llm_client=create_platform_llm_client())
-        plan = await asyncio.wait_for(
-            planner.generate_test_plan(page_context(analysis, prompt, frameworks, profile, pages),
-                                       max_tests=profile.max_ai_tests if profile is not None else MAX_AI_TESTS),
-            timeout=timeout or settings.PIPELINE_AI_PLANNER_TIMEOUT)
+        timeout = timeout or settings.PIPELINE_AI_PLANNER_TIMEOUT
+        with deadline.within(timeout):  # retries and fallbacks start only with time to finish
+            plan = await asyncio.wait_for(
+                planner.generate_test_plan(page_context(analysis, prompt, frameworks, profile, pages),
+                                           max_tests=profile.max_ai_tests if profile is not None else MAX_AI_TESTS),
+                timeout=timeout)
     except Exception as exc:  # noqa: BLE001 - the rule-based suite still runs
         logger.warning("AI planner skipped: %s", exc)
         return [], f"AI planner skipped ({type(exc).__name__}: {str(exc)[:120] or 'no answer'})"

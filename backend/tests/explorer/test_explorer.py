@@ -15,6 +15,7 @@ import pytest
 from playwright.async_api import async_playwright
 
 from agents.explorer import GoalExplorer
+from agents.llm import deadline
 from agents.llm.exceptions import LLMRateLimitError, LLMResponseError
 from engine.runner import run_test
 from engine.schemas import ActionType, RunOptions, Step, Target, TestPlan, TestStatus
@@ -232,3 +233,16 @@ async def test_a_request_that_would_delete_never_leaves_the_browser(site, page):
     await page.click("text=OK")
     await page.wait_for_function("document.body.innerText.includes('gone')")
     assert RECEIVED == ["DELETE /api/items/1"]
+
+
+async def test_each_steps_retries_and_fallbacks_share_the_step_timeout():
+    seen = []
+
+    class DeadlineSeeingModel:
+        async def generate_json(self, request):
+            seen.append(deadline.remaining())
+            return {"action": "done"}
+
+    view = type("View", (), {"describe": lambda self: "[1] button \"Go\""})()
+    await GoalExplorer(DeadlineSeeingModel(), step_timeout=30)._decide("log in", set(), view, [])
+    assert seen[0] is not None and 25 < seen[0] <= 30

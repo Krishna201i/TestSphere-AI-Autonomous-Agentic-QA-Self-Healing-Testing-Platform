@@ -7,6 +7,7 @@ import shutil
 
 import pytest
 
+from agents.llm import deadline
 from app.config import settings
 from app.pipeline import ai_fix
 from app.pipeline import unit_tests as u
@@ -161,3 +162,16 @@ def test_real_sandbox_verifies_the_fix(repo, monkeypatch):
     result = asyncio.run(ai_fix.propose(repo, plan, before, client=FakeModel(FIX)))
     assert result["status"] == "verified", result
     assert result["after"] == {"passed": 1, "failed": 0}
+
+
+class DeadlineSeeingModel(FakeModel):
+    async def generate_json(self, request):
+        self.left = deadline.remaining()
+        return await super().generate_json(request)
+
+
+def test_the_models_retries_and_fallbacks_share_the_fix_timeout(repo, monkeypatch):
+    monkeypatch.setattr(settings, "AI_FIX_TIMEOUT", 30)
+    model = DeadlineSeeingModel(FIX)
+    propose(repo, model)
+    assert model.left is not None and 25 < model.left <= 30

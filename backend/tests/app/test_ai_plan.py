@@ -2,6 +2,7 @@
 
 import asyncio
 
+from agents.llm import deadline
 from agents.planner.schemas import Assertion, TestCase, TestPlan, TestStep
 from agents.schemas.enums import AssertionType, TestAction
 from app.config import settings
@@ -173,3 +174,15 @@ def test_the_planner_sees_every_analyzed_page():
     asyncio.run(ai_plan.ai_tests(ANALYSIS, None, planner=planner, pages={ABOUT: ABOUT_PAGE}))
     assert [p.url for p in planner.context.pages] == ["/login", "/about"]
     assert "Our team" in planner.context.pages[1].description
+
+
+def test_the_planners_retries_and_fallbacks_share_its_timeout():
+    seen = []
+
+    class DeadlineSeeingPlanner(FakePlanner):
+        async def generate_test_plan(self, context, max_tests=10, prioritize=False):
+            seen.append(deadline.remaining())
+            return await super().generate_test_plan(context, max_tests, prioritize)
+
+    asyncio.run(ai_plan.ai_tests(ANALYSIS, None, planner=DeadlineSeeingPlanner([LOGIN]), timeout=30))
+    assert seen[0] is not None and 25 < seen[0] <= 30
