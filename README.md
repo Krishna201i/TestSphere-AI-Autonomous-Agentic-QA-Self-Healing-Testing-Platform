@@ -15,6 +15,7 @@
 <br/>
 
 **[🌐 Live app](https://testsphere.tech)** ·
+**[▶️ Demo video](https://youtu.be/Ht3bkZaBafs)** ·
 **[Overview](#-what-is-testsphere-ai)** ·
 **[Screenshots](#-take-a-tour)** ·
 **[The loop](#-the-testing-loop)** ·
@@ -24,6 +25,14 @@
 **[Results](#-measured-results)** ·
 **[Get started](#-getting-started)** ·
 **[Docs](#-documentation)**
+
+<br/><br/>
+
+<a href="https://youtu.be/Ht3bkZaBafs" title="Watch the TestSphere AI demo on YouTube">
+  <img src="https://img.youtube.com/vi/Ht3bkZaBafs/maxresdefault.jpg" alt="TestSphere AI demo video: click to watch on YouTube" width="80%"/>
+</a>
+
+<sub>▶️ <b><a href="https://youtu.be/Ht3bkZaBafs">Watch the demo on YouTube</a></b></sub>
 
 </div>
 
