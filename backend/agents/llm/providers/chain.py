@@ -22,10 +22,12 @@ goes straight to the next provider instead of hitting the same limit again:
 When every provider is benched they are all tried anyway, in order: a bench
 is a guess about when a provider recovers, never a reason to give up.
 
-A provider still silent past its usual latency (its p90, bounded) is *hedged*:
-the next ready provider with a free slot is asked too, the first answer wins
-and the other request is cancelled (not benched).  At most one hedge per call,
-since it spends tokens twice.
+A provider still silent past its usual latency (its p90 for requests of that
+size, bounded; counted from when the request holds its slot) is *hedged*: the
+next ready provider is asked too if it has a slot free right then, the first
+answer wins and the other request is cancelled (not benched).  At most one
+hedge per pass through the chain, since it spends tokens twice; the session
+retries a failed pass, so one session call can hedge up to 1 + max_retries times.
 Each answer carries the provider that gave it in ``LLMResponse.provider``.
 """
 
