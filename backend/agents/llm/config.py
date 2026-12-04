@@ -47,8 +47,9 @@ REASONING_ALLOWANCE = {"low": 1024, "medium": 8192, "high": 24576}
 
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Largest context window first (the providers' own figures): Gemini 3.8 Flash 1,048,576 tokens, Nemotron 3
-# Ultra up to 1M, Gemma 4 31B 256K, Groq gpt-oss-120b 131,072
-DEFAULT_CHAIN = "gemini,nvidia-nemotron,nvidia-gemma,groq"
+# Ultra up to 1M, then Kimi K3.1 Pro in the place of Gemma 4 31B (256K; NVIDIA retired it on 2026-11-24),
+# Groq gpt-oss-120b 131,072
+DEFAULT_CHAIN = "gemini,nvidia-nemotron,nvidia-kimi,groq"
 
 
 def _env(*names: str, default: str = "") -> str:
@@ -68,6 +69,9 @@ def chain_link(name: str) -> ChainLink:
     if name == "nvidia-gemma":
         return ChainLink(name, nvidia, _env("NVIDIA_GEMMA_MODEL", default="google/gemma-4-31b-it"),
                          _env("NVIDIA_GEMMA_API_KEY", "NVIDIA_API_KEY"))
+    if name == "nvidia-kimi":
+        return ChainLink(name, nvidia, _env("NVIDIA_KIMI_MODEL", default="moonshotai/kimi-k3.1-pro"),
+                         _env("NVIDIA_KIMI_API_KEY", "NVIDIA_API_KEY"), reasoning_param="reasoning_effort")
     if name == "nvidia-nemotron":
         thinking = _env("NVIDIA_NEMOTRON_THINKING", default="false").lower() in ("1", "true", "yes", "on")
         return ChainLink(name, nvidia, _env("NVIDIA_NEMOTRON_MODEL", default="nvidia/nemotron-3-ultra-550b-a55b"),
@@ -82,7 +86,7 @@ def chain_link(name: str) -> ChainLink:
                          _env("GEMINI_MODEL", default="gemini-3.8-flash"), _env("GEMINI_API_KEY"),
                          reasoning_param="reasoning_effort")
     raise LLMConfigurationError(
-        f"Unknown provider '{name}' in LLM_CHAIN (use nvidia-gemma, nvidia-nemotron, groq, gemini).",
+        f"Unknown provider '{name}' in LLM_CHAIN (use nvidia-kimi, nvidia-nemotron, nvidia-gemma, groq, gemini).",
         provider="config",
     )
 

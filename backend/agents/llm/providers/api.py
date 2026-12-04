@@ -46,6 +46,7 @@ from agents.llm.client import LLMClient
 from agents.llm.config import REASONING_ALLOWANCE, LLMConfig
 from agents.llm.exceptions import (
     LLMAuthenticationError,
+    LLMConfigurationError,
     LLMConnectionError,
     LLMDeadlineError,
     LLMProviderError,
@@ -199,6 +200,8 @@ class APIProvider(LLMClient):
 
         if status in (401, 403):
             raise LLMAuthenticationError(message, provider=self._label)
+        if status in (404, 410):  # a retired or misspelled model: no request to it can succeed
+            raise LLMConfigurationError(message, provider=self._label)
         if status == 429:
             retry_after, exhausted = self._rate_limit_hints(response)
             raise LLMRateLimitError(message, provider=self._label,

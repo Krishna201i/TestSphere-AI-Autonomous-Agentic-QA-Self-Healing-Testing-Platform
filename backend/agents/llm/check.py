@@ -30,13 +30,18 @@ async def check() -> int:
             continue
         provider = APIProvider(LLMConfig(provider="api", api_key=link.api_key, model=link.model, base_url=link.base_url,
                                          max_tokens=20, timeout=base.timeout, max_retries=0),
-                               label=link.name, extra_body=dict(link.extra_body))
+                               label=link.name, extra_body=dict(link.extra_body), reasoning_param=link.reasoning_param)
         started = time.monotonic()
         try:
+            # As the app asks: a thinking model sent no reasoning level can spend all 20 tokens thinking
             answer = await provider.generate(LLMRequest(prompt="Reply with the single word: ok", temperature=0.0,
-                                                        max_tokens=20))
+                                                        max_tokens=20, reasoning="low"))
         except Exception as exc:  # noqa: BLE001 - reported, the next provider is still checked
             print(f"  {link.name:16} {link.model:42} FAILED: {type(exc).__name__}: {str(exc)[:160]}")
+            continue
+        if not answer.content.strip():
+            print(f"  {link.name:16} {link.model:42} FAILED: an empty reply "
+                  f"({answer.usage.reasoning_tokens} tokens spent thinking)")
             continue
         ok += 1
         print(f"  {link.name:16} {link.model:42} ok in {time.monotonic() - started:.1f}s: {answer.content.strip()[:30]!r}")

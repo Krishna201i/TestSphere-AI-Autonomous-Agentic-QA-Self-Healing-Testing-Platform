@@ -1,11 +1,11 @@
 """
 TestSphere-AI — Fallback chain of LLM providers (``LLM_PROVIDER=chain``).
 
-Asks the providers of ``LLM_CHAIN`` in order (default: NVIDIA Gemma, NVIDIA
-Nemotron, Groq, Gemini) and moves on when one cannot answer::
+Asks the providers of ``LLM_CHAIN`` in order (default: Gemini, NVIDIA
+Nemotron, NVIDIA Kimi, Groq) and moves on when one cannot answer::
 
     LLM_PROVIDER=chain
-    NVIDIA_API_KEY=nvapi-...        # or NVIDIA_GEMMA_API_KEY / NVIDIA_NEMOTRON_API_KEY
+    NVIDIA_API_KEY=nvapi-...        # or NVIDIA_KIMI_API_KEY / NVIDIA_NEMOTRON_API_KEY
     GROQ_API_KEY=gsk_...
     GEMINI_API_KEY=...
 
@@ -93,7 +93,7 @@ def bench_seconds(exc: LLMError) -> float:
         if exc.quota_exhausted:
             return QUOTA_BENCH_S
         return max(exc.retry_after or RATE_LIMIT_BENCH_S, 1.0)
-    if isinstance(exc, LLMAuthenticationError):
+    if isinstance(exc, (LLMAuthenticationError, LLMConfigurationError)):  # needs a config change
         return AUTH_BENCH_S
     if isinstance(exc, (LLMProviderError, LLMTimeoutError, LLMConnectionError)):
         return OUTAGE_BENCH_S
@@ -211,7 +211,7 @@ class ChainProvider(LLMClient):
         seconds = bench_seconds(exc)
         if seconds:
             bench(name, seconds)
-        level = logging.WARNING if isinstance(exc, LLMAuthenticationError) else logging.INFO
+        level = logging.WARNING if isinstance(exc, (LLMAuthenticationError, LLMConfigurationError)) else logging.INFO
         logger.log(level, "LLM provider %s failed (%s: %s)%s; trying the next one", name,
                    type(exc).__name__, str(exc)[:200], f", benched {seconds:.0f}s" if seconds else "")
 

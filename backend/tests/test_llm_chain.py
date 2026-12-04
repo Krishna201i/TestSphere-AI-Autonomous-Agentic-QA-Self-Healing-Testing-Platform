@@ -24,7 +24,8 @@ from agents.llm.providers import chain as chain_mod
 from agents.llm.providers.chain import ChainProvider, benched_for
 from agents.llm.schemas import LLMRequest
 
-CHAIN_ENV = ("LLM_CHAIN", "NVIDIA_API_KEY", "NVIDIA_GEMMA_API_KEY", "NVIDIA_NEMOTRON_API_KEY", "GROQ_API_KEY",
+CHAIN_ENV = ("LLM_CHAIN", "NVIDIA_API_KEY", "NVIDIA_GEMMA_API_KEY", "NVIDIA_NEMOTRON_API_KEY", "NVIDIA_KIMI_API_KEY",
+             "GROQ_API_KEY",
              "GEMINI_API_KEY", "NVIDIA_NEMOTRON_THINKING", "GEMINI_MODEL")
 
 LINKS = [
@@ -149,6 +150,17 @@ async def test_a_bad_key_is_benched_and_logged(caplog):
     assert any("nvidia-gemma" in r.message and "LLMAuthenticationError" in r.message for r in caplog.records)
 
 
+async def test_a_retired_model_is_benched_and_logged(caplog):
+    # NVIDIA retired Gemma 4 31B on 2026-11-24: every call got a 410 and was tried again on the next request
+    net = Network(**{GEMMA: [(410, {"detail": "Function 'google/gemma-4-31b-it': Not found for account"})]})
+    with caplog.at_level("WARNING"):
+        answer = await make(net).generate(REQ)
+    assert answer.provider == "nvidia-nemotron"
+    assert benched_for("nvidia-gemma") > 3000
+    assert any("nvidia-gemma" in r.message and "LLMConfigurationError" in r.message and r.levelname == "WARNING"
+               for r in caplog.records)
+
+
 async def test_a_bad_answer_moves_on_without_benching():
     net = Network(**{GEMMA: [(200, {"choices": []})]})
     answer = await make(net).generate(REQ)
@@ -231,22 +243,30 @@ def test_default_chain_order_and_models(monkeypatch):
     # Largest context window first
     assert [(link.name, link.model) for link in links] == [
         ("gemini", "gemini-3.8-flash"), ("nvidia-nemotron", "nvidia/nemotron-3-ultra-550b-a55b"),
-        ("nvidia-gemma", "google/gemma-4-31b-it"), ("groq", "openai/gpt-oss-120b")]
+        ("nvidia-kimi", "moonshotai/kimi-k3.1-pro"), ("groq", "openai/gpt-oss-120b")]
     assert links[1].base_url == NVIDIA_BASE_URL and links[1].api_key == "nv"
+    assert links[2].base_url == NVIDIA_BASE_URL and links[2].api_key == "nv"
+    assert links[2].reasoning_param == "reasoning_effort"  # Kimi takes OpenAI's reasoning_effort
+
+
+def test_gemma_is_still_a_provider_name_for_chains_that_list_it(monkeypatch):
+    monkeypatch.setenv("LLM_CHAIN", "nvidia-gemma")
+    monkeypatch.setenv("NVIDIA_GEMMA_API_KEY", "g")
+    assert [link.name for link in chain_links()] == ["nvidia-gemma"]  # an old LLM_CHAIN still starts
 
 
 def test_providers_without_a_key_are_left_out(monkeypatch):
-    monkeypatch.setenv("NVIDIA_GEMMA_API_KEY", "only-gemma")
+    monkeypatch.setenv("NVIDIA_KIMI_API_KEY", "only-kimi")
     monkeypatch.setenv("GEMINI_API_KEY", "gm")
-    assert [link.name for link in chain_links()] == ["gemini", "nvidia-gemma"]
+    assert [link.name for link in chain_links()] == ["gemini", "nvidia-kimi"]
 
 
 def test_separate_nvidia_keys_and_thinking(monkeypatch):
-    monkeypatch.setenv("NVIDIA_GEMMA_API_KEY", "g")
+    monkeypatch.setenv("NVIDIA_KIMI_API_KEY", "k")
     monkeypatch.setenv("NVIDIA_NEMOTRON_API_KEY", "n")
     monkeypatch.setenv("NVIDIA_NEMOTRON_THINKING", "true")
-    nemotron, gemma = chain_links()
-    assert (gemma.api_key, nemotron.api_key) == ("g", "n")
+    nemotron, kimi = chain_links()
+    assert (kimi.api_key, nemotron.api_key) == ("k", "n")
     assert dict(nemotron.extra_body)["chat_template_kwargs"] == {"enable_thinking": True}
 
 
@@ -289,11 +309,11 @@ def test_system_info_lists_the_chain_and_says_ai_runs_in_the_cloud(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "chain")
     monkeypatch.setenv("NVIDIA_API_KEY", "nv")
     monkeypatch.setenv("GEMINI_API_KEY", "gm")
-    chain_mod.bench("nvidia-gemma", 120)
+    chain_mod.bench("nvidia-kimi", 120)
     info = TestClient(app).get("/api/system").json()
     assert info["privacy"]["ai_processing"] == "cloud"
     assert [(c["name"], c["benched_seconds"] > 100) for c in info["llm"]["chain"]] == [
-        ("gemini", False), ("nvidia-nemotron", False), ("nvidia-gemma", True)]
+        ("gemini", False), ("nvidia-nemotron", False), ("nvidia-kimi", True)]
     assert "nv" not in json.dumps(info["llm"]).replace("nvidia", "")
 
 
