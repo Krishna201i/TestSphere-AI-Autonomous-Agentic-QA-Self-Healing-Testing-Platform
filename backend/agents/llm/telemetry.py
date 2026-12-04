@@ -49,7 +49,7 @@ _windows: dict[tuple[str, int], deque[CallRecord]] = {}  # (provider, size bucke
 
 
 def record(call: CallRecord) -> None:
-    logger.info(
+    logger.info(  # nosemgrep: python-logger-credential-disclosure - token counts and names, never a key
         "llm call provider=%s model=%s ms=%d prompt=%d reasoning=%d answer=%d max_tokens=%d finish=%s outcome=%s",
         call.provider, call.model, call.latency_ms, call.prompt_tokens, call.reasoning_tokens,
         call.answer_tokens, call.max_tokens, call.finish_reason, call.outcome,
