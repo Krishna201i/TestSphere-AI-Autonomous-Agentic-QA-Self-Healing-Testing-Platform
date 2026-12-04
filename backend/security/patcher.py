@@ -544,126 +544,155 @@ def _diff(rel: str, old: str, new: str) -> str:
 
 # ── Entry point ────────────────────────────────────────────────────────────
 
+class _Edits:
+    """The patch being built: each file's original and current text, and what was done to it."""
+
+    def __init__(self, root: Path, fix: Fix) -> None:
+        self.root, self.fix = root, fix
+        self.edited: dict[Path, tuple[str, str]] = {}   # path -> (original, current)
+        self.applied: list[Applied] = []
+        self.handled: set[str] = set()
+
+    def current(self, path: Path) -> str:
+        return self.edited[path][1] if path in self.edited else _read(path)
+
+    def save(self, path: Path, new: str) -> None:
+        original = self.edited[path][0] if path in self.edited else _read(path)
+        self.edited[path] = (original, new)
+
+    def mark(self, topic: str, path: Path, how: str) -> None:
+        self.handled.add(topic)
+        self.applied.append(Applied(self.fix.sources.get(topic, topic), path.relative_to(self.root).as_posix(), how))
+
+    def apply(self, path: Path, patched: tuple[str, list[tuple[str, str]]]) -> None:
+        """Keep a patcher's new text for *path* and record each topic it handled."""
+        new, done = patched
+        if new != self.current(path):
+            self.save(path, new)
+        for topic, how in done:
+            self.mark(topic, path, how)
+
+
+def _site(site_url: str | None) -> tuple[str | None, bool]:
+    """The site's origin (for CORS) and whether it is served over https (for cookie flags)."""
+    if not site_url:
+        return None, True
+    parts = urlsplit(site_url)
+    return (f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None), parts.scheme == "https"
+
+
+def _python_headers(e: _Edits, py_apps: list, root: Path) -> None:
+    """Headers in the first Python app (Flask after_request or an HTTP middleware), and uvicorn's Server header."""
+    fix = e.fix
+    path, kind, var, end_line, indent = py_apps[0]
+    new, set_h, removed = _patch_python_headers(e.current(path), kind, var, end_line, fix, indent)
+    if new != e.current(path):
+        e.save(path, new)
+    hook = "after_request hook" if kind == "flask" else "HTTP middleware"
+    for h in set_h:
+        note = " (check that scripts, styles and embeds still load)" if h == "Content-Security-Policy" else ""
+        e.mark(h, path, f"{hook} sets {h}{note}")
+    for h in removed:
+        e.mark(h, path, f"{hook} removes {h}")
+    for h in fix.set_headers.keys() - set(set_h):
+        e.mark(h, path, f"{h} is already set here; the deployed version may predate it")
+    if "Server" in fix.remove_headers:
+        for p in [path, *[a[0] for a in py_apps[1:]], *_files(root, (".py",))]:
+            patched = _patch_uvicorn(e.current(p))
+            if patched:
+                e.save(p, patched)
+                e.mark("Server", p, "uvicorn.run(..., server_header=False)")
+                break
+
+
+def _python_cors(e: _Edits, py_apps: list, root: Path, origin: str) -> None:
+    for p in [a[0] for a in py_apps] + _files(root, (".py",)):
+        if patched := _patch_python_cors(e.current(p), origin):
+            e.save(p, patched)
+            e.mark("cors", p, f"CORSMiddleware allow_origins = [\"{origin}\"]")
+            break
+
+
+def _python_cookies(e: _Edits, root: Path, secure: bool) -> None:
+    for p in _files(root, (".py",)):
+        new, n = _patch_python_cookies(e.current(p), e.fix.cookies, secure)
+        if n:
+            e.save(p, new)
+            e.mark("cookie", p, f"httponly/secure/samesite on {n} set_cookie(...) call(s)")
+
+
+_MANUAL_REASON = {
+    "cors": "No CORS configuration this patcher can edit was found (CORSMiddleware(allow_origins=...), cors(), "
+            "or Django CORS_ALLOW_ALL_ORIGINS). Restrict Access-Control-Allow-Origin to trusted origins by hand.",
+    "cookie": "No set_cookie(...) / res.cookie(name, value) call for this cookie was found.",
+    "Server": "The Server header is added by the web server (e.g. run uvicorn with --no-server-header, "
+              "or server_tokens off in nginx).",
+}
+
+
+@dataclass(frozen=True)
+class _Apps:
+    """What the checkout is built with, as far as the patcher can edit it."""
+    python: list
+    express: list
+    django: list
+    nextjs: list
+    nginx: list
+
+    @classmethod
+    def found_in(cls, root: Path) -> _Apps:
+        return cls(_python_apps(root), _express_apps(root), _django_settings(root), _next_configs(root), _nginx_confs(root))
+
+    def frameworks(self) -> list[str]:
+        return sorted({a[1] for a in self.python}) + [name for name, found in (
+            ("django", self.django), ("express", self.express), ("nextjs", self.nextjs), ("nginx", self.nginx)) if found]
+
+
+def _headers(e: _Edits, apps: _Apps, origin: str | None, secure: bool, ids: str) -> None:
+    """Headers in app code if there is any (the first framework found), else in nginx."""
+    fix = e.fix
+    headers = bool(fix.set_headers or fix.remove_headers)
+    if apps.python and headers:
+        _python_headers(e, apps.python, e.root)
+    elif apps.express and (headers or fix.cors or fix.cookies):
+        path, m = apps.express[0]
+        e.apply(path, _patch_express(e.current(path), m, fix, origin, secure, ids))
+    elif apps.django:
+        e.apply(apps.django[0], _patch_django(e.current(apps.django[0]), fix, origin, secure))
+    elif apps.nextjs and headers:
+        e.apply(apps.nextjs[0], _patch_next(e.current(apps.nextjs[0]), fix, ids))
+    if apps.nginx and not (apps.python or apps.express or apps.django or apps.nextjs):
+        e.apply(apps.nginx[0], _patch_nginx(e.current(apps.nginx[0]), fix))
+
+
+def _unhandled(e: _Edits, manual: list[Manual]) -> None:
+    """Every topic no patcher handled becomes a manual step, with the reason."""
+    for topic, cid in e.fix.sources.items():
+        if topic not in e.handled and not any(m.check_id == cid for m in manual):
+            manual.append(Manual(cid, _MANUAL_REASON.get(topic, f"No supported app or server configuration was found to set {topic}.")))
+
+
+def _file_changes(e: _Edits) -> list[FileChange]:
+    files = []
+    for path, (original, new) in sorted(e.edited.items(), key=lambda kv: str(kv[0])):
+        rel = path.relative_to(e.root).as_posix()
+        ok, note = _verify(path, new)
+        files.append(FileChange(rel, _diff(rel, original, new), ok, note, new if new.endswith("\n") else new + "\n"))
+    return files
+
+
 def build_patch(root: Path, findings: list[dict], site_url: str | None = None) -> PatchResult:
     """A patch for *findings* against the checkout at *root* (read-only)."""
     root = root.resolve()
     fix, manual = fixes_for(findings)
-    origin = None
-    secure = True
-    if site_url:
-        parts = urlsplit(site_url)
-        origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None
-        secure = parts.scheme == "https"
-    ids = ", ".join(sorted(set(fix.sources.values())))
-    edited: dict[Path, tuple[str, str]] = {}   # path -> (original, current)
-    applied: list[Applied] = []
-    handled: set[str] = set()
-    frameworks: list[str] = []
-
-    def current(path: Path) -> str:
-        return edited[path][1] if path in edited else _read(path)
-
-    def save(path: Path, new: str) -> None:
-        original = edited[path][0] if path in edited else _read(path)
-        edited[path] = (original, new)
-
-    def mark(topic: str, path: Path, how: str) -> None:
-        handled.add(topic)
-        applied.append(Applied(fix.sources.get(topic, topic), path.relative_to(root).as_posix(), how))
-
-    py_apps = _python_apps(root)
-    express = _express_apps(root)
-    django = _django_settings(root)
-    nextjs = _next_configs(root)
-    nginx = _nginx_confs(root)
-    frameworks += sorted({a[1] for a in py_apps})
-    if django:
-        frameworks.append("django")
-    if express:
-        frameworks.append("express")
-    if nextjs:
-        frameworks.append("nextjs")
-    if nginx:
-        frameworks.append("nginx")
-
-    # Headers: in app code if there is any, else in nginx
-    if py_apps and (fix.set_headers or fix.remove_headers):
-        path, kind, var, end_line, indent = py_apps[0]
-        new, set_h, removed = _patch_python_headers(current(path), kind, var, end_line, fix, indent)
-        if new != current(path):
-            save(path, new)
-        hook = "after_request hook" if kind == "flask" else "HTTP middleware"
-        for h in set_h:
-            note = " (check that scripts, styles and embeds still load)" if h == "Content-Security-Policy" else ""
-            mark(h, path, f"{hook} sets {h}{note}")
-        for h in removed:
-            mark(h, path, f"{hook} removes {h}")
-        for h in fix.set_headers.keys() - set(set_h):
-            mark(h, path, f"{h} is already set here; the deployed version may predate it")
-        if "Server" in fix.remove_headers:
-            for p in [path, *[a[0] for a in py_apps[1:]], *_files(root, (".py",))]:
-                patched = _patch_uvicorn(current(p))
-                if patched:
-                    save(p, patched)
-                    mark("Server", p, "uvicorn.run(..., server_header=False)")
-                    break
-    elif express and (fix.set_headers or fix.remove_headers or fix.cors or fix.cookies):
-        path, m = express[0]
-        new, done = _patch_express(current(path), m, fix, origin, secure, ids)
-        if new != current(path):
-            save(path, new)
-        for topic, how in done:
-            mark(topic, path, how)
-    elif django:
-        path = django[0]
-        new, done = _patch_django(current(path), fix, origin, secure)
-        if new != current(path):
-            save(path, new)
-        for topic, how in done:
-            mark(topic, path, how)
-    elif nextjs and (fix.set_headers or fix.remove_headers):
-        path = nextjs[0]
-        new, done = _patch_next(current(path), fix, ids)
-        if new != current(path):
-            save(path, new)
-        for topic, how in done:
-            mark(topic, path, how)
-    if nginx and not (py_apps or express or django or nextjs):
-        path = nginx[0]
-        new, done = _patch_nginx(current(path), fix)
-        if new != current(path):
-            save(path, new)
-        for topic, how in done:
-            mark(topic, path, how)
-
-    # CORS and cookies in Python code
-    if fix.cors and origin and "cors" not in handled:
-        for p in [a[0] for a in py_apps] + _files(root, (".py",)):
-            if patched := _patch_python_cors(current(p), origin):
-                save(p, patched)
-                mark("cors", p, f"CORSMiddleware allow_origins = [\"{origin}\"]")
-                break
-    if fix.cookies and "cookie" not in handled and (py_apps or not (express or django)):
-        for p in _files(root, (".py",)):
-            new, n = _patch_python_cookies(current(p), fix.cookies, secure)
-            if n:
-                save(p, new)
-                mark("cookie", p, f"httponly/secure/samesite on {n} set_cookie(...) call(s)")
-
-    for topic, cid in fix.sources.items():
-        if topic not in handled and not any(m.check_id == cid for m in manual):
-            reason = {
-                "cors": "No CORS configuration this patcher can edit was found (CORSMiddleware(allow_origins=...), cors(), "
-                        "or Django CORS_ALLOW_ALL_ORIGINS). Restrict Access-Control-Allow-Origin to trusted origins by hand.",
-                "cookie": "No set_cookie(...) / res.cookie(name, value) call for this cookie was found.",
-                "Server": "The Server header is added by the web server (e.g. run uvicorn with --no-server-header, "
-                          "or server_tokens off in nginx).",
-            }.get(topic, f"No supported app or server configuration was found to set {topic}.")
-            manual.append(Manual(cid, reason))
-
-    files = []
-    for path, (original, new) in sorted(edited.items(), key=lambda kv: str(kv[0])):
-        rel = path.relative_to(root).as_posix()
-        ok, note = _verify(path, new)
-        files.append(FileChange(rel, _diff(rel, original, new), ok, note, new if new.endswith("\n") else new + "\n"))
-    return PatchResult(frameworks, files, applied, manual)
+    origin, secure = _site(site_url)
+    e = _Edits(root, fix)
+    apps = _Apps.found_in(root)
+    _headers(e, apps, origin, secure, ids=", ".join(sorted(set(fix.sources.values()))))
+    # CORS and cookies in Python code, when no framework patcher handled them
+    if fix.cors and origin and "cors" not in e.handled:
+        _python_cors(e, apps.python, root, origin)
+    if fix.cookies and "cookie" not in e.handled and (apps.python or not (apps.express or apps.django)):
+        _python_cookies(e, root, secure)
+    _unhandled(e, manual)
+    return PatchResult(apps.frameworks(), _file_changes(e), e.applied, manual)
