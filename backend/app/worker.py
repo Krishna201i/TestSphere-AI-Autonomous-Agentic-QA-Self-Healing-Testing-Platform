@@ -11,7 +11,9 @@ queued runs survive API restarts or sleep.  It also runs the scheduler
 - Heartbeat: ``heartbeat_at`` is refreshed while a run executes; a running
   run whose heartbeat is older than ``WORKER_STALE_SECONDS`` belonged to a
   worker that died, and is marked interrupted (never silently re-run: a
-  half-finished run may already have created tests and executions).
+  half-finished run may already have created tests and executions).  The
+  same write carries this process's model-call stats (``llm_stats``), which
+  the admin system status shows next to the API's.
 - One run at a time per worker (each needs a browser); scale by running more
   workers on separate machines.  The auto-deploy after a passing run also
   executes here, and the worker waits for it before taking the next run or
@@ -37,6 +39,7 @@ import time
 from collections import Counter, deque
 from datetime import UTC, datetime, timedelta
 
+from agents.llm import telemetry
 from app import worker_alive
 from app.config import pipeline_problem, settings
 from app.database.session import get_store, init_db
@@ -131,7 +134,8 @@ async def _heartbeat(db: Store, run_id: int) -> None:
         await asyncio.sleep(HEARTBEAT_SECONDS)
         worker_alive.touch()
         try:
-            db.update(PIPELINE_RUNS, run_id, heartbeat_at=now_iso())
+            # The pipeline's model calls run here: the admin page reads their stats from this write
+            db.update(PIPELINE_RUNS, run_id, heartbeat_at=now_iso(), llm_stats=telemetry.stats())
         except StoreUnavailableError as exc:
             logger.warning("Heartbeat for run #%s failed: %s", run_id, exc)
 

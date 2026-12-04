@@ -73,14 +73,35 @@ def _privacy_facts() -> dict[str, Any]:
     }
 
 
+def _worker_llm_stats() -> dict[str, Any] | None:
+    """The worker's model-call stats as its latest heartbeat stored them, or None when there is none."""
+    from app.database.session import get_store
+    from app.database.store import StoreUnavailableError
+    from app.models import PIPELINE_RUNS
+
+    try:
+        # A few rows: the newest heartbeat may be a just-claimed run's, written before any beat
+        rows = get_store().find(PIPELINE_RUNS, order_by="heartbeat_at", descending=True, limit=3)
+    except StoreUnavailableError:
+        return None
+    return next((row["llm_stats"] for row in rows if row.get("llm_stats") is not None), None)
+
+
 def _llm_facts(llm: LLMConfig) -> dict[str, Any]:
-    """The model in use; for the fallback chain, each provider in order and how long it is benched."""
+    """The model in use; for the fallback chain, each provider in order and how long it is benched.
+
+    Call stats are per process: this API's (Studio drafts) and the worker's (pipeline runs),
+    the latter only once a worker has sent a heartbeat."""
     from agents.llm import telemetry
 
-    stats = telemetry.stats()
+    by_process = {"api": telemetry.stats(), "worker": _worker_llm_stats()}
+
+    def stats(name: str) -> dict[str, Any]:
+        return {process: s.get(name) for process, s in by_process.items() if s is not None}
+
     if llm.provider != "chain":
         return {"provider": llm.provider, "model": llm.model, "configured": llm.is_configured,
-                "stats": stats.get(llm.provider)}
+                "stats": stats(llm.provider)}
     from agents.llm.config import chain_links
     from agents.llm.providers.chain import benched_for
 
@@ -88,7 +109,7 @@ def _llm_facts(llm: LLMConfig) -> dict[str, Any]:
     return {"provider": "chain", "model": " -> ".join(link.model for link in links) or None,
             "configured": bool(links),
             "chain": [{"name": link.name, "model": link.model, "benched_seconds": round(benched_for(link.name)),
-                       "stats": stats.get(link.name)}
+                       "stats": stats(link.name)}
                       for link in links]}
 
 

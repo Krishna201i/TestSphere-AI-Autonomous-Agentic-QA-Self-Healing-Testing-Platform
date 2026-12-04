@@ -18,6 +18,7 @@ from agents.llm.telemetry import CallRecord
 from app import auth
 from app.config import settings
 from app.main import app
+from app.models import PIPELINE_RUNS
 
 
 @pytest.fixture(autouse=True)
@@ -187,4 +188,19 @@ def test_signed_in_system_info_shows_provider_stats(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "gq")
     telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
     chain = TestClient(app).get("/api/system", headers={"Authorization": "Bearer t"}).json()["llm"]["chain"]
-    assert chain[0]["name"] == "groq" and chain[0]["stats"]["calls"] == 1
+    assert chain[0]["name"] == "groq" and chain[0]["stats"] == {"api": telemetry.stats()["groq"]}  # no worker yet
+
+
+def test_system_info_shows_the_workers_stats_from_its_last_heartbeat(monkeypatch, fresh_store):
+    monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setenv("LLM_PROVIDER", "chain")
+    monkeypatch.setenv("GROQ_API_KEY", "gq")
+    worker_groq = {"calls": 40, "ok_rate": 0.95, "p50_ms": 3000, "p90_ms": 9000}
+    fresh_store.insert(PIPELINE_RUNS, status="done", heartbeat_at="2026-12-04T10:00:00+00:00",
+                       llm_stats={"groq": {"calls": 1, "ok_rate": 1.0, "p50_ms": None, "p90_ms": None}})
+    fresh_store.insert(PIPELINE_RUNS, status="running", heartbeat_at="2026-12-04T11:00:00+00:00",
+                       llm_stats={"groq": worker_groq})
+    fresh_store.insert(PIPELINE_RUNS, status="queued")
+    chain = TestClient(app).get("/api/system", headers={"Authorization": "Bearer t"}).json()["llm"]["chain"]
+    assert chain[0]["stats"] == {"api": None, "worker": worker_groq}  # the latest heartbeat's

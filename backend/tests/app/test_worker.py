@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from agents.llm import telemetry
 from app import worker
 from app.config import settings, startup_safety_problem
 from app.models import PIPELINE_RUNS
@@ -248,3 +249,22 @@ def test_a_run_cancelled_while_the_worker_executes_it_stops_and_stays_cancelled(
     assert finished["status"] == "cancelled"
     assert (reached, side_effects) == ([], [])
     assert finished["stages"][0]["status"] == "failed"  # closed by the cancel, not marked done
+
+
+def test_the_heartbeat_carries_the_workers_llm_stats(fresh_store, monkeypatch):
+    """Pipeline calls run in the worker: its heartbeat is how the admin page sees them (no extra write)."""
+    monkeypatch.setattr(worker, "HEARTBEAT_SECONDS", 0.05)
+    telemetry.reset()
+    telemetry.record(telemetry.CallRecord("groq", "m", 1200, 0, 0, 0, "stop", "ok"))
+    run = queue_run(fresh_store)
+
+    async def beat_once():
+        beat = asyncio.create_task(worker._heartbeat(fresh_store, run["id"]))
+        await asyncio.sleep(0.3)
+        beat.cancel()
+
+    try:
+        asyncio.run(beat_once())
+        assert fresh_store.get(PIPELINE_RUNS, run["id"])["llm_stats"] == telemetry.stats()
+    finally:
+        telemetry.reset()
