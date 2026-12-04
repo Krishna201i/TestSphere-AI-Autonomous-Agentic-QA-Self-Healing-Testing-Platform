@@ -5,6 +5,7 @@ HTTP is stubbed with httpx.MockTransport: no network.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -63,6 +64,36 @@ async def test_a_model_that_refuses_reasoning_effort_is_asked_again_without_it()
         LLMRequest(prompt="p", max_tokens=1800, reasoning="low"))
     assert answer.content == "hi" and len(bodies) == 2
     assert "reasoning_effort" not in bodies[1] and bodies[1]["max_tokens"] == 1800
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_remembered_so_later_calls_send_one_request():
+    bodies: list[dict] = []
+    refusal = (400, {"error": {"message": "Unknown parameter: reasoning_effort"}})
+    model = provider(bodies, [refusal, (200, OK)], reasoning_param="reasoning_effort")
+    await model.generate(LLMRequest(prompt="p", max_tokens=1800, reasoning="low"))
+    await model.generate(LLMRequest(prompt="p", max_tokens=1800, reasoning="low"))
+    assert len(bodies) == 3  # the refusal, its retry, then one request
+    assert "reasoning_effort" not in bodies[2] and bodies[2]["max_tokens"] == 1800
+
+
+@pytest.mark.asyncio
+async def test_calls_in_flight_when_reasoning_is_refused_are_each_asked_again():
+    bodies: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "reasoning_effort" in body:
+            await asyncio.sleep(0.05)  # both calls are in flight when the first refusal lands
+            return httpx.Response(400, json={"error": {"message": "Unknown parameter: reasoning_effort"}})
+        return httpx.Response(200, json=OK)
+
+    config = LLMConfig(provider="api", api_key="k", model="m", max_retries=0)
+    model = APIProvider(config, transport=httpx.MockTransport(handler), reasoning_param="reasoning_effort")
+    async with asyncio.timeout(3):
+        answers = await asyncio.gather(*(model.generate(LLMRequest(prompt="p", reasoning="low")) for _ in range(2)))
+    assert [a.content for a in answers] == ["hi", "hi"] and len(bodies) == 4
 
 
 @pytest.mark.asyncio

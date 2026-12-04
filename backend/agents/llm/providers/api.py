@@ -214,9 +214,9 @@ class APIProvider(LLMClient):
         detail = self._error_detail(response).lower()
         return any(word in detail for word in ("response_format", "json_object", "json mode", "guided"))
 
-    def _reasoning_refused(self, response: httpx.Response, payload: dict) -> bool:
-        """A 400 that blames the reasoning setting on a request that carried it."""
-        if response.status_code != 400 or not self._reasoning_param or self._reasoning_param not in payload:
+    def _reasoning_refused(self, response: httpx.Response, payload: dict, param: str | None) -> bool:
+        """A 400 that blames the reasoning setting (*param*) on a request that carried it."""
+        if response.status_code != 400 or not param or param not in payload:
             return False
         return "reasoning" in self._error_detail(response).lower()
 
@@ -290,6 +290,7 @@ class APIProvider(LLMClient):
         if self._config.api_key:  # local servers usually need none
             headers["Authorization"] = f"Bearer {self._config.api_key}"
 
+        param = self._reasoning_param  # as sent: a concurrent call may drop it meanwhile
         payload = self._build_payload(request)
         timeout = self._config.timeout if left is None else min(self._config.timeout, left)
 
@@ -305,9 +306,11 @@ class APIProvider(LLMClient):
                     logger.info("%s refused JSON mode; asking again without it", self._label)
                     payload.pop("response_format")
                     response = await http.post("/chat/completions", json=payload, headers=headers)
-                if self._reasoning_refused(response, payload):
-                    logger.info("%s refused the reasoning setting; asking again without it", self._label)
-                    payload.pop(self._reasoning_param)
+                if self._reasoning_refused(response, payload, param):
+                    logger.info("%s refused the reasoning setting; asking again (and from now on) without it",
+                                self._label)
+                    payload.pop(param)
+                    self._reasoning_param = None  # later calls send one request, not a refusal and a retry
                     payload["max_tokens"] = request.max_tokens or self._config.max_tokens
                     response = await http.post("/chat/completions", json=payload, headers=headers)
                 return response
