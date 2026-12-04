@@ -1311,95 +1311,117 @@ def flaky_tests(history: list[list[dict[str, Any]]], current: list[dict[str, Any
             if tc not in healed_now and sum(1 for a, b in zip(seq, seq[1:], strict=False) if a != b) >= FLAKY_FLIPS}
 
 
+def _unit_skip_reason(repo: str, blueprint: dict[str, Any] | None) -> str | None:
+    """Why the unit stage has nothing to do (None: it has)."""
+    if settings.UNIT_TESTS == "off":
+        return "Off on this server (UNIT_TESTS=off)"
+    if not repo:
+        return "No repository linked to this project"
+    if blueprint is not None and "test_suites" in blueprint and not blueprint["test_suites"]:
+        return "The repository has no unit tests"
+    return None
+
+
+async def _ci_unit_result(state: _RunState, owner: str | None, repo: str) -> tuple[dict[str, Any] | None, str]:
+    """The repository's CI checks on the run's commit, or a note on why there are none."""
+    from app.api.integrations import github_token
+    from app.github import GitHubError
+    from app.pipeline import unit_tests
+
+    try:
+        token = await asyncio.to_thread(github_token, state.db, owner)
+        result = await unit_tests.from_ci(repo, token, state.doc.get("commit_sha"), wait=settings.UNIT_TESTS_CI_WAIT)
+    except GitHubError as exc:
+        return None, f"CI results not readable: {exc}"
+    if result is None:
+        return None, "No CI checks on this commit" if "github.com" in repo else "CI results are read from GitHub only"
+    return result, ""
+
+
+async def _checkout(state: _RunState, owner: str | None, repo: str) -> Path:
+    """The repository's files: a fresh clone of a git URL, or a local folder where the server allows those."""
+    from app.api.integrations import git_auth
+    from ingestion import SourceError, clone, is_git_url, resolve_local
+
+    if is_git_url(repo):
+        from app.api.ingest import _git_hosts
+
+        auth = await asyncio.to_thread(git_auth, state.db, owner, repo)
+        return await asyncio.to_thread(clone, repo, Path(settings.INGEST_WORKSPACE), _git_hosts(), auth=auth)
+    if settings.INGEST_ALLOW_LOCAL_PATHS:
+        return resolve_local(repo)
+    raise SourceError("Local folder paths are disabled on this server")
+
+
+# What the sandbox gave the unit stage: its result (when it ran the tests), the AI
+# fix's note, and an ending for the stage when the sandbox decided it
+_Sandboxed = tuple[dict[str, Any] | None, str, tuple[str, str] | None]
+
+
+async def _sandbox_unit(state: _RunState, project: Record, repo: str, *, want_tests: bool, want_fix: bool,
+                        ci_note: str) -> _Sandboxed:
+    """Run the repository's tests in the sandbox: as the result when CI has none
+    (*want_tests*), or to reproduce a CI failure before an AI fix (*want_fix*)."""
+    from app.pipeline import ai_fix, unit_tests
+    from ingestion import SourceError, discard_checkout, is_git_url
+
+    before = f"{ci_note}; " if ci_note else ""
+    reason = await asyncio.to_thread(unit_tests.unavailable_reason)
+    if reason:
+        return (None, "", ("skipped", before + f"sandbox not used: {reason}")) if want_tests \
+            else (None, f"AI fix not tried: {reason}", None)
+    root = None
+    try:
+        root = await _checkout(state, project.get("owner_uid"), repo)
+        plan = unit_tests.plan_for(root)
+        if plan is None:
+            return (None, "", ("skipped", before + "no pytest, npm/yarn/pnpm test script or go test found to run")) \
+                if want_tests else (None, "AI fix not tried: no test command the sandbox can run", None)
+        sandboxed = await asyncio.to_thread(unit_tests.run_in_sandbox, root, plan)
+        fix_note = ""
+        if sandboxed["status"] == "failed" and ai_fix.enabled():
+            fix_note = await _ai_fix(state, project, root, plan, sandboxed)
+        elif want_fix:
+            fix_note = "AI fix not tried: the CI failure did not reproduce in the sandbox"
+        return (sandboxed if want_tests else None), fix_note, None
+    except (SourceError, unit_tests.SandboxError) as exc:
+        return (None, "", ("failed", f"Sandbox: {exc}")) if want_tests else (None, f"AI fix not tried: {exc}", None)
+    finally:
+        if root is not None and is_git_url(repo):
+            discard_checkout(root)
+
+
 async def _stage_unit(state: _RunState, project: Record, blueprint: dict[str, Any] | None) -> None:
     """The repository's own unit tests (see ``app.pipeline.unit_tests``): its CI
     checks on the run's commit, else a sandboxed run.  Failing tests fail the
     run; CI still running, or a sandbox that cannot run, never does.  The result
     is kept on the run as ``unit_tests``."""
-    from app.api.integrations import git_auth, github_token
-    from app.github import GitHubError
-    from app.pipeline import ai_fix, unit_tests
-    from ingestion import (
-        SourceError,
-        clone,
-        discard_checkout,
-        is_git_url,
-        resolve_local,
-    )
+    from app.pipeline import ai_fix
 
-    db = state.db
-    owner = project.get("owner_uid")
     repo = (project.get("repo_url") or "").strip()
     mode = settings.UNIT_TESTS
-    if mode == "off":
-        state.stage("unit", "skipped", "Off on this server (UNIT_TESTS=off)")
-        return
-    if not repo:
-        state.stage("unit", "skipped", "No repository linked to this project")
-        return
-    if blueprint is not None and "test_suites" in blueprint and not blueprint["test_suites"]:
-        state.stage("unit", "skipped", "The repository has no unit tests")
+    skip = _unit_skip_reason(repo, blueprint)
+    if skip:
+        state.stage("unit", "skipped", skip)
         return
 
     state.stage("unit", "running")
-    result: dict[str, Any] | None = None
-    ci_note = ""
+    result, ci_note = None, ""
     if mode in ("auto", "ci"):
-        try:
-            token = await asyncio.to_thread(github_token, db, owner)
-            result = await unit_tests.from_ci(repo, token, state.doc.get("commit_sha"),
-                                              wait=settings.UNIT_TESTS_CI_WAIT)
-        except GitHubError as exc:
-            ci_note = f"CI results not readable: {exc}"
-        if result is None and not ci_note:
-            ci_note = "No CI checks on this commit" if "github.com" in repo else "CI results are read from GitHub only"
+        result, ci_note = await _ci_unit_result(state, project.get("owner_uid"), repo)
     # The sandbox: the tests themselves when CI has no results, and to reproduce a
     # CI failure for an AI fix (a fix is kept only when the sandbox shows it works)
     want_tests = result is None and mode in ("auto", "sandbox")
     want_fix = result is not None and result["status"] == "failed" and mode != "ci" and ai_fix.enabled()
     fix_note = ""
     if want_tests or want_fix:
-        reason = await asyncio.to_thread(unit_tests.unavailable_reason)
-        if reason and want_tests:
-            state.stage("unit", "skipped", (f"{ci_note}; " if ci_note else "") + f"sandbox not used: {reason}")
+        sandboxed, fix_note, ending = await _sandbox_unit(state, project, repo, want_tests=want_tests,
+                                                          want_fix=want_fix, ci_note=ci_note)
+        if ending:
+            state.stage("unit", *ending)
             return
-        if reason:
-            fix_note = f"AI fix not tried: {reason}"
-        root = None
-        try:
-            if not reason:
-                if is_git_url(repo):
-                    auth = await asyncio.to_thread(git_auth, db, owner, repo)
-                    from app.api.ingest import _git_hosts
-
-                    root = await asyncio.to_thread(clone, repo, Path(settings.INGEST_WORKSPACE), _git_hosts(), auth=auth)
-                elif settings.INGEST_ALLOW_LOCAL_PATHS:
-                    root = resolve_local(repo)
-                else:
-                    raise SourceError("Local folder paths are disabled on this server")
-                plan = unit_tests.plan_for(root)
-                if plan is None and want_tests:
-                    state.stage("unit", "skipped", (f"{ci_note}; " if ci_note else "")
-                                + "no pytest, npm/yarn/pnpm test script or go test found to run")
-                    return
-                if plan is None:
-                    fix_note = "AI fix not tried: no test command the sandbox can run"
-                else:
-                    sandboxed = await asyncio.to_thread(unit_tests.run_in_sandbox, root, plan)
-                    if want_tests:
-                        result = sandboxed
-                    if sandboxed["status"] == "failed" and ai_fix.enabled():
-                        fix_note = await _ai_fix(state, project, root, plan, sandboxed)
-                    elif want_fix:
-                        fix_note = "AI fix not tried: the CI failure did not reproduce in the sandbox"
-        except (SourceError, unit_tests.SandboxError) as exc:
-            if want_tests:
-                state.stage("unit", "failed", f"Sandbox: {exc}")
-                return
-            fix_note = f"AI fix not tried: {exc}"
-        finally:
-            if root is not None and is_git_url(repo):
-                discard_checkout(root)
+        if want_tests:
+            result = sandboxed
     if result is None:
         state.stage("unit", "skipped", ci_note)
         return
