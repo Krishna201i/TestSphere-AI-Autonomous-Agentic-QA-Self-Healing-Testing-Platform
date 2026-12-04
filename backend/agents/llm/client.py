@@ -437,7 +437,8 @@ class LLMClientSession:
                 ) from exc
 
         # All retries exhausted
-        assert last_error is not None
+        if last_error is None:  # max_retries below 0: no attempt was made
+            raise LLMProviderError("No attempt was made (max_retries is negative)", provider=self._config.provider)
         raise last_error
 
     async def generate_json(self, request: LLMRequest) -> dict:

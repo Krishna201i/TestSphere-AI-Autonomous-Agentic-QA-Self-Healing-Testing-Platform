@@ -57,8 +57,9 @@ extend-exclude = ["build", "artifacts", "data"]
 
 [tool.ruff.lint]
 # Correctness (pyflakes, syntax), import order, modern syntax, likely bugs,
-# and over-broad excepts.  CI runs exactly this set.
-select = ["E9", "F", "I", "UP", "B", "BLE"]
+# over-broad excepts, and assert outside tests (python -O strips it: a check
+# written as assert would pass).  CI runs exactly this set.
+select = ["E9", "F", "I", "UP", "B", "BLE", "S101"]
 # UP042 (str+Enum -> StrEnum) changes how stored enum values format
 ignore = ["UP042"]
 
@@ -67,4 +68,4 @@ ignore = ["UP042"]
 extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header", "fastapi.Body", "fastapi.Path"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["B017", "BLE001"]
+"tests/**" = ["B017", "BLE001", "S101"]

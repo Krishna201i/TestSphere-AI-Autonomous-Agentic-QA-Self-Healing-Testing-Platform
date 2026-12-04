@@ -467,7 +467,8 @@ async def run(quick: bool = False, concurrency: int = 2, progress: bool = True) 
             plan = TestPlan(test_id=f"bench-{page_name}", name=page_name, base_url=url,
                             steps=[Step(step_id="open", action=ActionType.GOTO, value=url), *steps])
             res = await runner.run_test(plan, options)
-            assert all(s.status == StepStatus.PASSED for s in res.steps), f"baseline failed on {page_name}"
+            if not all(s.status == StepStatus.PASSED for s in res.steps):
+                raise RuntimeError(f"baseline failed on {page_name}")
             for st in plan.steps[1:]:
                 enriched[(page_name, st.step_id)] = st
 

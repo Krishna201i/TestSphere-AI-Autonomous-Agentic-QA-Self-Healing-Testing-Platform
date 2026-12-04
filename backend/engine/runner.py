@@ -585,16 +585,16 @@ async def _perform_action_with_locator(
         expected = " ".join((step.expected or "").split())
         actual = " ".join((await loc.inner_text(timeout=timeout)).split())
         if step.exact:
-            assert actual == expected, f"assert_text failed: expected exactly {_quote(expected)}, got {_quote(actual)}"
-        else:
-            assert _text_contains(actual, expected), (
-                f"assert_text failed: expected {_quote(expected)} in {_quote(actual)}"
-            )
+            if actual != expected:
+                raise AssertionError(f"assert_text failed: expected exactly {_quote(expected)}, got {_quote(actual)}")
+        elif not _text_contains(actual, expected):
+            raise AssertionError(f"assert_text failed: expected {_quote(expected)} in {_quote(actual)}")
 
     elif action == ActionType.ASSERT_VALUE:
         expected = step.expected or ""
         actual = await loc.input_value(timeout=timeout)
-        assert actual == expected, f"assert_value failed: expected {expected!r}, got {actual!r}"
+        if actual != expected:
+            raise AssertionError(f"assert_value failed: expected {expected!r}, got {actual!r}")
 
     elif action == ActionType.ASSERT_VISIBLE:
         try:
@@ -606,8 +606,8 @@ async def _perform_action_with_locator(
             if await page.locator(locator_str).count() > 0:
                 raise AssertionError(f"assert_visible failed: {locator_str!r} is on the page but not visible") from None
             raise
-        is_visible = await loc.is_visible()
-        assert is_visible, f"assert_visible failed: {locator_str!r} is not visible"
+        if not await loc.is_visible():
+            raise AssertionError(f"assert_visible failed: {locator_str!r} is not visible")
 
     elif action == ActionType.ASSERT_HIDDEN:
         # Passes once no element matches or the match is hidden.  Still
@@ -755,9 +755,10 @@ def _check_status(step: Step, url: str, response: object) -> None:
         return  # same-document navigation or no response (e.g. about:blank)
     wanted = (step.expected or "").strip()
     if wanted.isdigit():
-        assert status == int(wanted), f"goto {url!r}: expected HTTP {wanted}, got {status}"
-    else:
-        assert status < 400, f"goto {url!r}: the page answered HTTP {status}"
+        if status != int(wanted):
+            raise AssertionError(f"goto {url!r}: expected HTTP {wanted}, got {status}")
+    elif status >= 400:
+        raise AssertionError(f"goto {url!r}: the page answered HTTP {status}")
 
 
 def _url_matches(actual: str, expected: str, exact: bool) -> bool:

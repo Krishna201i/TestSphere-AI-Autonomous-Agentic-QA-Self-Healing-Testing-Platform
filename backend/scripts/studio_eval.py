@@ -87,7 +87,8 @@ CASES = [
     Case("account-after-reload", "/login", f"Log in with {USER_EMAIL} and password {USER_PASSWORD}, refresh and "
          "confirm the page still shows Your account", ["session-lost-on-reload"], held_out=True),
 ]
-assert all(m in MUTANTS for c in CASES for m in c.catches)
+if unknown := {m for c in CASES for m in c.catches} - set(MUTANTS):
+    raise SystemExit(f"cases name mutants that do not exist: {sorted(unknown)}")
 
 
 @dataclass
