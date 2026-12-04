@@ -385,7 +385,6 @@ def _deploy_if_green(db: Store, project: Record, run: Record) -> None:
 
 
 async def _execute(state: _RunState, project: Record, orchestrator: Any, scanner: Any) -> None:
-    db = state.db
     owner = project.get("owner_uid")
     app_url = project.get("app_url")
     if not app_url:
@@ -394,46 +393,10 @@ async def _execute(state: _RunState, project: Record, orchestrator: Any, scanner
         return
 
     blueprint = await _stage_codebase(state, project)
-
-    # ── analyze ──
-    state.stage("analyze", "running")
-    analysis = await URLAnalyzerService.analyze_live_website(
-        url=app_url, prompt=project.get("prompt"), allow_test_accounts=bool(project.get("allow_test_accounts")),
-        email_domain=project.get("test_email_domain"), test_data=profile_of(project).test_data)
-    if not analysis.get("success"):
-        reason = f"HTTP {analysis['status_code']}" if analysis.get("status_code") else (analysis.get("error") or "unreachable")
-        state.stage("analyze", "failed", f"{app_url} did not load ({reason})")
-        state.skip_rest("Not run: the target did not load")
-        state.save(status="error", error=f"Could not load {app_url} ({reason}). No tests were planned from an error page.",
-                   finished_at=now_iso())
-        _finish_project(db, project, state)
-        record_audit(db, actor=state.doc["actor"], kind="pipeline", level="error", ref=str(state.id), owner_uid=owner,
-                     message=f"Pipeline #{state.id} for {project['name']}: {app_url} did not load ({reason})")
+    analysis = await _stage_analyze(state, project, app_url)
+    if analysis is None:
         return
-    inv = analysis.get("elements_inventory") or {}
-    state.stage("analyze", "done", f"HTTP {analysis['status_code']} in {analysis['latency_ms']} ms · "
-                                   f"{inv.get('inputs_count', 0)} inputs, {inv.get('buttons_count', 0)} buttons, "
-                                   f"{inv.get('links_count', 0)} links")
-
-    # ── plan ──
-    state.stage("plan", "running")
-    snapshot: dict[str, Any] = {}
-    application, test_cases, plan_detail = await _plan(db, project, analysis, blueprint, snapshot)
-    state.save(analysis=analysis_snapshot(analysis, snapshot.get("pages") or {}))
-    coverage = (analysis.get("synthesized_test_case") or {}).get("goal") or {}
-    # No goal test at all, and the analysis did not say why (it does for a
-    # sign-in without credentials, a sign-up without test accounts, a CAPTCHA)
-    goal_untested = bool((project.get("prompt") or "").strip()) and not coverage.get("untested") and not any(
-        str(tc.get("external_id", "")).endswith("-interaction") for tc in test_cases)
-    if goal_untested:
-        plan_detail += (" · Your goal was not tested: no form fields or buttons were found on the page"
-                        + ("" if analysis.get("rendered_in_browser") else " (even before scripts ran)"))
-    # Parts of the goal no step tests ("…and fly to the moon"): say so, never claim them
-    untested_parts = [] if goal_untested else list(coverage.get("untested") or [])
-    if untested_parts:
-        plan_detail += " · Not tested from your goal: " + "; ".join(f"“{p[:120]}”" for p in untested_parts)
-    state.save(goal_untested=goal_untested, goal_untested_parts=untested_parts)
-    state.stage("plan", "done", plan_detail)
+    test_cases = await _stage_plan(state, project, analysis, blueprint)
 
     # ── execute (with AI analysis + healing inside the orchestrator) ──
     db_check = await asyncio.to_thread(dbsource.start_check, project)
@@ -444,19 +407,7 @@ async def _execute(state: _RunState, project: Record, orchestrator: Any, scanner
     state.save(database=database)
     if profile_of(project).acceptance:
         await _stage_acceptance(state, test_cases, results, app_url)
-
-    # ── heal ──
-    healed = [r for r in results if r["healed"]]
-    unhealed = [r for r in results if r["status"] == TestExecutionStatus.FAILED.value]
-    if healed or unhealed:
-        parts = []
-        if healed:
-            parts.append(f"{plural(len(healed), 'test')} self-healed: " + "; ".join(r["name"] for r in healed))
-        if unhealed:
-            parts.append(f"{plural(len(unhealed), 'failure')} could not be healed")
-        state.stage("heal", "done", " · ".join(parts))
-    else:
-        state.stage("heal", "done", "Nothing needed healing")
+    _stage_heal(state, results)
 
     # ── security ──
     security = await _stage_security(state, app_url, owner, scanner, active=bool(project.get("active_scan")),
@@ -474,6 +425,66 @@ async def _execute(state: _RunState, project: Record, orchestrator: Any, scanner
 
     # ── report ──
     _report(state, project, results, security)
+
+
+async def _stage_analyze(state: _RunState, project: Record, app_url: str) -> dict[str, Any] | None:
+    """Load and analyze the app's start page; None (and the run ended) when it did not load."""
+    state.stage("analyze", "running")
+    analysis = await URLAnalyzerService.analyze_live_website(
+        url=app_url, prompt=project.get("prompt"), allow_test_accounts=bool(project.get("allow_test_accounts")),
+        email_domain=project.get("test_email_domain"), test_data=profile_of(project).test_data)
+    if not analysis.get("success"):
+        reason = f"HTTP {analysis['status_code']}" if analysis.get("status_code") else (analysis.get("error") or "unreachable")
+        state.stage("analyze", "failed", f"{app_url} did not load ({reason})")
+        state.skip_rest("Not run: the target did not load")
+        state.save(status="error", error=f"Could not load {app_url} ({reason}). No tests were planned from an error page.",
+                   finished_at=now_iso())
+        _finish_project(state.db, project, state)
+        record_audit(state.db, actor=state.doc["actor"], kind="pipeline", level="error", ref=str(state.id),
+                     owner_uid=project.get("owner_uid"),
+                     message=f"Pipeline #{state.id} for {project['name']}: {app_url} did not load ({reason})")
+        return None
+    inv = analysis.get("elements_inventory") or {}
+    state.stage("analyze", "done", f"HTTP {analysis['status_code']} in {analysis['latency_ms']} ms · "
+                                   f"{inv.get('inputs_count', 0)} inputs, {inv.get('buttons_count', 0)} buttons, "
+                                   f"{inv.get('links_count', 0)} links")
+    return analysis
+
+
+async def _stage_plan(state: _RunState, project: Record, analysis: dict[str, Any],
+                      blueprint: dict[str, Any] | None) -> list[Record]:
+    """Plan and save the run's tests; the stage line says which parts of the goal they do not test."""
+    state.stage("plan", "running")
+    snapshot: dict[str, Any] = {}
+    _application, test_cases, plan_detail = await _plan(state.db, project, analysis, blueprint, snapshot)
+    state.save(analysis=analysis_snapshot(analysis, snapshot.get("pages") or {}))
+    coverage = (analysis.get("synthesized_test_case") or {}).get("goal") or {}
+    # No goal test at all, and the analysis did not say why (it does for a
+    # sign-in without credentials, a sign-up without test accounts, a CAPTCHA)
+    goal_untested = bool((project.get("prompt") or "").strip()) and not coverage.get("untested") and not any(
+        str(tc.get("external_id", "")).endswith("-interaction") for tc in test_cases)
+    if goal_untested:
+        plan_detail += (" · Your goal was not tested: no form fields or buttons were found on the page"
+                        + ("" if analysis.get("rendered_in_browser") else " (even before scripts ran)"))
+    # Parts of the goal no step tests ("…and fly to the moon"): say so, never claim them
+    untested_parts = [] if goal_untested else list(coverage.get("untested") or [])
+    if untested_parts:
+        plan_detail += " · Not tested from your goal: " + "; ".join(f"“{p[:120]}”" for p in untested_parts)
+    state.save(goal_untested=goal_untested, goal_untested_parts=untested_parts)
+    state.stage("plan", "done", plan_detail)
+    return test_cases
+
+
+def _stage_heal(state: _RunState, results: list[dict[str, Any]]) -> None:
+    """The heal stage's line: which tests self-healed, and how many failures could not be."""
+    healed = [r for r in results if r["healed"]]
+    unhealed = [r for r in results if r["status"] == TestExecutionStatus.FAILED.value]
+    parts = []
+    if healed:
+        parts.append(f"{plural(len(healed), 'test')} self-healed: " + "; ".join(r["name"] for r in healed))
+    if unhealed:
+        parts.append(f"{plural(len(unhealed), 'failure')} could not be healed")
+    state.stage("heal", "done", " · ".join(parts) or "Nothing needed healing")
 
 
 async def _stage_codebase(state: _RunState, project: Record) -> dict[str, Any] | None:
