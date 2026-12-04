@@ -201,10 +201,8 @@ publishable key the dashboard holds cannot reach the data: only the backend, con
 The artifact bucket is in [`supabase/migrations/`](../supabase/migrations). Apply both in the Supabase SQL editor
 (or `supabase db push`); the backend's tests and the migration script create the tables themselves.
 
-**Moving from Firebase.** [`backend/scripts/migrate_firebase_to_supabase.py`](../backend/scripts/migrate_firebase_to_supabase.py)
-copies Firebase Authentication users (matched by email), every Firestore document (same ids, each Firebase uid
-replaced by the new user id) and optionally the S3 or Cloud Storage artifacts. Step by step: the EC2 runbook,
-[*Moving from Firebase to Supabase*](../deploy/aws-ec2/README.md#moving-from-firebase-to-supabase).
+**Moving from Firebase.** The Supabase database starts empty (Firebase data is not carried over). Switch-over
+steps: the EC2 runbook, [*Moving from Firebase to Supabase*](../deploy/aws-ec2/README.md#moving-from-firebase-to-supabase).
 
 ---
 

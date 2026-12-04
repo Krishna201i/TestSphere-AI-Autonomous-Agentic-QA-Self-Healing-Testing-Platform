@@ -111,11 +111,28 @@ function cleanUrl() {
   return error ? { code, message: error.replace(/\+/g, ' ') } : null;
 }
 
+// The project's address as the backend reports it, reduced to its origin: only
+// https (or http on this machine, for a local Supabase) is accepted
+export function supabaseOrigin(value) {
+  let parsed;
+  try {
+    parsed = new URL(String(value));
+  } catch {
+    throw new Error('The sign-in configuration has an invalid Supabase URL.');
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if (parsed.username || parsed.password || !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && local))) {
+    throw new Error('The sign-in configuration has an invalid Supabase URL.');
+  }
+  return parsed.origin;
+}
+
 const clients = new Map();
 export function supabaseClient(url, key) {
-  const id = `${url}|${key}`;
+  const origin = supabaseOrigin(url);
+  const id = `${origin}|${key}`;
   if (!clients.has(id)) {
-    clients.set(id, createClient(url, key, {
+    clients.set(id, createClient(origin, key, {
       auth: {
         flowType: 'pkce',
         detectSessionInUrl: true,
@@ -166,7 +183,16 @@ export function AuthProvider({ children }) {
       });
       return;
     }
-    const client = supabaseClient(auth.supabase.url, auth.supabase.publishableKey);
+    let client;
+    try {
+      client = supabaseClient(auth.supabase.url, auth.supabase.publishableKey);
+    } catch (err) {
+      setState({
+        status: 'misconfigured', mode: 'supabase', user: null,
+        error: `${err.message} Set SUPABASE_URL on the backend to https://<project-ref>.supabase.co and restart it.`,
+      });
+      return;
+    }
     clientRef.current = client;
     configureAuth({
       getToken: async () => (await client.auth.getSession()).data.session?.access_token ?? null,

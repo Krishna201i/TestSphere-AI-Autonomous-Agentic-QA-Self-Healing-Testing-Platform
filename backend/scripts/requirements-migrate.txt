@@ -1,4 +1,0 @@
-# Only for the one-off move from Firebase (scripts/migrate_firebase_to_supabase.py);
-# the server itself no longer needs either.
-firebase-admin>=6.5.0,<8
-boto3>=1.35,<2  # only with --artifacts-from-s3

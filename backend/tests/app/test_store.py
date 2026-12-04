@@ -168,8 +168,17 @@ def test_unknown_backend_is_reported() -> None:
 
 
 def test_firestore_is_refused_with_the_way_forward() -> None:
-    with pytest.raises(StoreUnavailableError, match="migrate_firebase_to_supabase"):
+    with pytest.raises(StoreUnavailableError, match="no longer supported.*DATABASE_URL"):
         create_store("firestore", local_path="x")
+
+
+def test_the_schema_in_the_code_is_schema_sql() -> None:
+    from pathlib import Path
+
+    from app.database import store
+
+    # ensure_schema() runs store.SCHEMA; schema.sql is what gets applied by hand
+    assert store.SCHEMA == (Path(store.__file__).with_name("schema.sql")).read_text(encoding="utf-8")
 
 
 def test_postgres_without_a_url_says_what_to_set() -> None:

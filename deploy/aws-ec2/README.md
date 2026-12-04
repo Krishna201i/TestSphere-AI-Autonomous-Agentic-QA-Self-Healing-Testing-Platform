@@ -207,22 +207,13 @@ Once, for a server that ran on Firebase (Firestore, Firebase Authentication, art
    (connecting GitHub for repositories), and set the URL Configuration above.
 2. **Secrets.** Add `DATABASE_URL` (Connect → Session pooler), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
    `SUPABASE_SECRET_KEY` to your local `.env` and run `python deploy/aws-ec2/store-secrets.py`.
-3. **Data (optional).** Skip this step to start on an empty database: everyone signs up again. To copy the old
-   users and data instead, from `backend/`, with those four variables set and the Firebase service-account key at hand:
-   ```sh
-   pip install -r scripts/requirements-migrate.txt
-   python -m scripts.migrate_firebase_to_supabase --firebase-key key.json --dry-run      # see what would move
-   python -m scripts.migrate_firebase_to_supabase --firebase-key key.json --artifacts-from-s3 <bucket>
-   ```
-   It is safe to run again (users are matched by email, documents replaced by id), so run it once more right
-   before switching over to pick up the last changes. It writes `firebase-uid-map.json` (old uid → new id; holds
-   email addresses, keep it private): use it to update `SECURITY_ACTIVE_SCAN_USERS` in this folder's `.env`.
+3. **Data.** The Supabase database starts empty: Firebase's users and data are not carried over.
 4. **Switch.** Deploy this version (CI → Deploy) or `./fetch-env.sh && docker compose up -d` on the instance, and
    check `https://$DOMAIN/api/health` says `"database":"ok"`. (`ARTIFACT_STORE` / `ARTIFACT_BUCKET` in this folder's `.env`
    no longer apply: the compose file fixes them to the Supabase bucket.)
-5. **Tell users.** If you skipped step 3, everyone creates a new account and reconnects GitHub; clear
-   `SECURITY_ACTIVE_SCAN_USERS` in this folder's `.env` (it holds Firebase uids). Otherwise: Google and GitHub users just sign in. Password users choose a new password with **Forgot
-   password?** (Firebase's password hashes cannot be moved). Guest accounts and phone-only accounts are not moved.
+5. **Tell users.** Everyone creates a new account (email, Google or GitHub) and reconnects GitHub for repositories.
+   Clear `SECURITY_ACTIVE_SCAN_USERS` in this folder's `.env` (it holds Firebase uids) and add the new user ids
+   (Supabase → Authentication → Users) of the accounts that may run active scans.
 6. **Clean up**, once all is well: `python deploy/aws-ec2/store-secrets.py --remove-retired` deletes the Firebase
    settings (the service-account key included) from SSM; delete the instance role's `testsphere-artifacts` S3
-   policy and, after you no longer need it, the S3 bucket and the Firebase project.
+   policy and, after you no longer need it, the S3 bucket, the Firebase service-account keys and the Firebase project.

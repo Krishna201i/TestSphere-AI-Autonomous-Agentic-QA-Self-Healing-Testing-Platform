@@ -26,7 +26,7 @@ vi.mock('../services/api', () => ({
 }));
 vi.mock('../state/Workspace', () => ({ clearSavedWorkspaces: () => {} }));
 
-const { AuthProvider, authMessage, useAuth } = await import('../state/Auth');
+const { AuthProvider, authMessage, supabaseOrigin, useAuth } = await import('../state/Auth');
 const api = await import('../services/api');
 
 const ok = (data = {}) => ({ data, error: null });
@@ -153,6 +153,23 @@ describe('Supabase sign-in', () => {
     expect(auth().status).toBe('misconfigured');
     expect(auth().error).toMatch(/SUPABASE_URL/);
     sb.system = { auth: { required: true, supabase: { url: 'https://ref.supabase.co', publishableKey: 'sb_publishable_x' } } };
+  });
+
+  it('refuses a Supabase URL that is not https', async () => {
+    sb.system = { auth: { required: true, supabase: { url: 'javascript:alert(1)', publishableKey: 'sb_publishable_x' } } };
+    const auth = await renderAuth();
+    expect(auth().status).toBe('misconfigured');
+    expect(auth().error).toMatch(/invalid Supabase URL/);
+    sb.system = { auth: { required: true, supabase: { url: 'https://ref.supabase.co', publishableKey: 'sb_publishable_x' } } };
+  });
+
+  it('keeps only the origin of the Supabase URL', () => {
+    expect(supabaseOrigin('https://ref.supabase.co/')).toBe('https://ref.supabase.co');
+    expect(supabaseOrigin('https://ref.supabase.co/auth/v1?x=1')).toBe('https://ref.supabase.co');
+    expect(supabaseOrigin('http://127.0.0.1:54321')).toBe('http://127.0.0.1:54321');
+    for (const bad of ['http://ref.supabase.co', 'ftp://ref.supabase.co', 'https://user:pw@ref.supabase.co', 'not a url', '']) {
+      expect(() => supabaseOrigin(bad)).toThrow(/invalid Supabase URL/);
+    }
   });
 });
 

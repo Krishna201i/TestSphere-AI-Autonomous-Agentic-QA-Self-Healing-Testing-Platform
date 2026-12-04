@@ -95,11 +95,11 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   # Against a real PostgreSQL 17 (the version Supabase runs): the document
-  # store's contract tests (incl. concurrent inserts and update_if), the
-  # Firebase -> Supabase migration end to end, and the database-input tests.
+  # store's contract tests (incl. concurrent inserts and update_if)
+  # and the database-input tests.
   # No browser needed, so a plain runner
   contracts:
-    name: Backend (PostgreSQL contracts and the Firebase migration)
+    name: Backend (PostgreSQL contracts)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -132,7 +132,7 @@ jobs:
       - name: Contract tests
         env:
           TEST_POSTGRES_URL: postgresql://postgres:ci@127.0.0.1:5432/shop
-        run: python -m pytest -q tests/app/test_store.py tests/test_migrate_firebase_to_supabase.py tests/app/test_dbsource.py
+        run: python -m pytest -q tests/app/test_store.py tests/app/test_dbsource.py
 
       # Real containers, the production way: the firewall the instance applies,
       # and the worker's docker commands going through the sandbox gate

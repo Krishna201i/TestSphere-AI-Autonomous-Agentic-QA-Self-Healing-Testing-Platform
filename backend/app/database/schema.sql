@@ -6,8 +6,8 @@
 -- dashboard shows and links to never change, Firestore's included.
 --
 -- Idempotent: safe to run again.  Applied to Supabase as the migration
--- "testsphere_document_store"; tests and scripts/migrate_firebase_to_supabase.py
--- apply it with PostgresStore.ensure_schema().
+-- "testsphere_document_store".  PostgresStore.ensure_schema() runs the same SQL
+-- from store.py (SCHEMA; tests/app/test_store.py keeps the two identical).
 --
 -- Only the backend reads and writes these tables, connecting as the database
 -- owner (DATABASE_URL).  Row level security is on with no policies, and the

@@ -40,6 +40,9 @@ SERVER_SET = {"APP_ENV", "PORT", "PIPELINE_EXECUTION", "ENGINE_MAX_BROWSERS", "C
 # server runs on Supabase (fetch-env.sh copies everything under /testsphere/)
 RETIRED = ["FIREBASE_CREDENTIALS", "FIREBASE_WEB_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID"]
 STANDARD_TIER_LIMIT = 4096
+PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}")
+REGION_NAME = re.compile(r"[a-z]{2}(-gov)?-[a-z]+-[0-9]")
+SETTING_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -62,13 +65,19 @@ def main() -> int:
                         help=f"delete the Firebase-era settings ({', '.join(RETIRED)}) from SSM, and store nothing")
     args = parser.parse_args()
 
+    # The AWS CLI reads the profile and Region from the environment, so neither
+    # becomes a command argument; both must look like what they are.
+    if not PROFILE_NAME.fullmatch(args.profile) or not REGION_NAME.fullmatch(args.region):
+        parser.error("--profile must be a profile name and --region an AWS Region, e.g. ap-southeast-2")
+    aws_env = {**os.environ, "AWS_PROFILE": args.profile, "AWS_REGION": args.region}
+
     # On PATH, else where the AWS CLI's Windows per-user installer puts it
     aws = shutil.which("aws") or str(Path.home() / "AppData/Local/Programs/Amazon/AWSCLIV2/aws.exe")
     if args.remove_retired:
         for key in RETIRED:
             result = subprocess.run(
-                [aws, "ssm", "delete-parameter", "--profile", args.profile, "--region", args.region,  # nosemgrep: dangerous-subprocess-use-tainted-env-args - an argument list (no shell), fixed names
-                 "--name", f"/testsphere/{key}"], capture_output=True, text=True, check=False)
+                [aws, "ssm", "delete-parameter", "--name", f"/testsphere/{key}"],
+                env=aws_env, capture_output=True, text=True, check=False)
             if result.returncode == 0:
                 print(f"{key}: deleted")
             elif "ParameterNotFound" in result.stderr:
@@ -83,6 +92,9 @@ def main() -> int:
     keys = KEYS
     if args.only:
         keys = [k.strip() for k in args.only.split(",") if k.strip()]
+        bad = [k for k in keys if not SETTING_NAME.fullmatch(k)]
+        if bad:
+            parser.error(f"--only takes setting names like DATABASE_URL, not: {', '.join(bad)}")
     elif args.all:
         keys = [k for k in env if k not in SERVER_SET and not k.startswith("RENDER")]
         skipped = sorted(k for k in env if k not in keys)
@@ -99,11 +111,11 @@ def main() -> int:
             os.write(fd, value.encode("utf-8"))
             os.close(fd)
             result = subprocess.run(
-                [aws, "ssm", "put-parameter", "--profile", args.profile, "--region", args.region,  # nosemgrep: dangerous-subprocess-use-tainted-env-args - an argument list (no shell) from the operator's own command line
+                [aws, "ssm", "put-parameter",  # nosemgrep: dangerous-subprocess-use-tainted-env-args - an argument list (no shell); names are checked setting names, the value goes in a file
                  "--name", f"/testsphere/{key}", "--type", "SecureString", "--overwrite",
                  "--tier", "Advanced" if len(value) > STANDARD_TIER_LIMIT else "Standard",
                  "--value", f"file://{tmp}", "--query", "Version", "--output", "text"],
-                capture_output=True, text=True, check=False)
+                env=aws_env, capture_output=True, text=True, check=False)
         finally:
             os.remove(tmp)
         if result.returncode == 0:
