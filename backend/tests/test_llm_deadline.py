@@ -146,3 +146,24 @@ async def test_a_spent_deadline_ends_the_retries_quietly_and_keeps_the_real_caus
     noisy = [r for r in caplog.records if "No time left" in r.getMessage() or "giving up" in r.getMessage()]
     assert noisy == []
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+async def test_a_cancel_accepted_as_the_response_arrives_is_never_swallowed():
+    """On 3.11 asyncio.wait_for returns the result when a cancel lands as the exchange completes."""
+    provider = APIProvider(LLMConfig(provider="api", api_key="k", model="m", max_retries=0),
+                           transport=httpx.MockTransport(lambda request: httpx.Response(200, json=_completion())))
+    swallowed = []
+    async with asyncio.timeout(10):
+        for ticks in range(60):  # cancel after 0, 1, 2 ... loop passes: one of them is the moment it completes
+            with deadline.within(5):
+                call = asyncio.create_task(provider.generate(REQUEST))
+            for _ in range(ticks):
+                await asyncio.sleep(0)
+            if not call.cancel():
+                break  # finished before the cancel: later ticks only finish earlier
+            try:
+                await call
+                swallowed.append(ticks)
+            except asyncio.CancelledError:
+                pass
+    assert swallowed == []

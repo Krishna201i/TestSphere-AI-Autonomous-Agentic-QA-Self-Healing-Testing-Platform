@@ -313,8 +313,10 @@ class APIProvider(LLMClient):
                 return response
 
         try:
-            # The whole exchange (every retry-POST) ends with the deadline, whatever the transport enforces
-            response = await asyncio.wait_for(exchange(), left)
+            # The whole exchange (every retry-POST) ends with the deadline, whatever the transport enforces.
+            # Not wait_for: on 3.11 it can swallow a cancellation arriving as the exchange completes.
+            async with asyncio.timeout(left):
+                response = await exchange()
         except (httpx.TimeoutException, TimeoutError) as exc:
             raise (LLMDeadlineError if left is not None and left < self._config.timeout else LLMTimeoutError)(
                 f"API request timed out after {timeout:.1f}s.",
