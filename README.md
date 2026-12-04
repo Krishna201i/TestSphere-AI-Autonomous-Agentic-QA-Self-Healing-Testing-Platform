@@ -161,7 +161,7 @@ Every test with its steps, screenshots, Playwright trace, failure reason and sel
 </a>
 
 #### 🛡️ Security
-Findings with proof levels and an exposure radar. Fix patches open a PR in one click.
+Each finding says what it proves: a confirmed vulnerability, one to check by hand, or a missing defence. Fix patches open a PR in one click; retests show a fix worked.
 </td>
 <td width="50%" valign="top">
 <a href="docs/assets/screenshots/self-healing-light.png">
@@ -567,6 +567,7 @@ flowchart TB
     Pipe --> Ingest
     Pipe --> AGENTS
     Studio --> Planner
+    Studio -->|runs one saved test| Pipe
     AGENTS --> LLM
     Orch --> Engine
     Engine --> Site
