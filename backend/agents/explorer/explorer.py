@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from agents.explorer import guardrails
-from agents.explorer.page_view import PageView, read_page
+from agents.explorer.page_view import PageElement, PageView, read_page
 from agents.llm.exceptions import LLMError, LLMResponseError
 from agents.llm.schemas import LLMRequest
 from agents.llm.untrusted import UNTRUSTED_RULE, fence
@@ -166,65 +166,87 @@ class GoalExplorer:
         value = decision.get("value")
         value = None if value is None else str(value)
         n = len(result.steps) + 1
-
         if action == "goto":
-            if not value or not guardrails.same_site(start_url, value):
-                return page, f"refused: goto {value!r} leaves the site"
-            url = urljoin(page.url, value)
-            await _open(page, url)
-            result.steps.append(_stored(n, "NAVIGATE", value=url, description=f"Open {url}"))
-            return page, f"opened {url} → now at {page.url}"
-
+            return await _goto(page, start_url, value, n, result)
         if action == "press":
-            if value not in guardrails.KEYS:
-                return page, f"refused: key {value!r} is not one of {', '.join(sorted(guardrails.KEYS))}"
-            page = await _following(page, page.keyboard.press(value))
-            result.steps.append(_stored(n, "PRESS", value=value, description=f"Press {value}"))
-            return page, f"pressed {value} → now at {page.url}"
+            return await _press(page, value, n, result)
 
         element = view.element(decision.get("element"))
         if element is None:
             return page, f"refused: there is no element {decision.get('element')!r} on this page"
         name = f'[{element.index}] {element.role} "{element.label}"'
-        why = guardrails.risky_reason(element.label, element.href, goal, texts=element.texts, targets=element.targets)
-        if why:
-            return page, f"refused {action} on {name}: {why}"
-        if action == "fill":
-            why = guardrails.typed_value_reason(value, allowed)
-            if why:
-                return page, f"refused to type {value!r} into {name}: {why}"
-        if action == "select" and value not in (element.options or []) and value not in allowed:
-            return page, f"refused: {value!r} is not an option of {name} ({', '.join(element.options or [])})"
+        refused = _refusal(element, name, action, value, goal, allowed)
+        if refused:
+            return page, refused
 
         locator = await _unique_locator(page, [element.primary, *element.fallbacks])
         if locator is None:
             return page, f"could not act on {name}: none of its locators matches exactly one element"
-        target = page.locator(locator)
         try:
-            if action == "click":
-                page = await _following(page, target.click(timeout=ACTION_TIMEOUT_MS))
-            elif action == "fill":
-                await target.fill(value or "", timeout=ACTION_TIMEOUT_MS)
-            elif action == "select":
-                await target.select_option(label=value, timeout=ACTION_TIMEOUT_MS)
-            elif action == "check":
-                await target.check(timeout=ACTION_TIMEOUT_MS)
-            elif action == "uncheck":
-                await target.uncheck(timeout=ACTION_TIMEOUT_MS)
-            elif action == "hover":
-                await target.hover(timeout=ACTION_TIMEOUT_MS)
+            page = await _perform(page, page.locator(locator), action, value)
         except Exception as exc:  # noqa: BLE001 - reported to the model, which can try something else
             return page, f"{action} on {name} failed: {str(exc).splitlines()[0][:160]}"
-
-        verb = {"click": "Click", "fill": "Type into", "select": "Choose in", "check": "Tick", "uncheck": "Untick",
-                "hover": "Hover over"}[action]
-        result.steps.append(_stored(n, action.upper(), target=locator,
-                                    value=value if action in ("fill", "select") else None,
-                                    description=f'{verb} "{element.label or locator}"'))
-        fallbacks = [loc for loc in [element.primary, *element.fallbacks] if loc != locator]
-        if fallbacks and not any(t["locator"] == locator for t in result.healing_targets):
-            result.healing_targets.append({"locator": locator, "fallback_locators": fallbacks, "fingerprint": None})
+        _record(result, n, element, locator, action, value)
         return page, f"{action} {name}" + (f" with {value!r}" if value and action != "click" else "") + f" → now at {page.url}"
+
+
+async def _goto(page: Any, start_url: str, value: str | None, n: int, result: ExplorationResult) -> tuple[Any, str]:
+    if not value or not guardrails.same_site(start_url, value):
+        return page, f"refused: goto {value!r} leaves the site"
+    url = urljoin(page.url, value)
+    await _open(page, url)
+    result.steps.append(_stored(n, "NAVIGATE", value=url, description=f"Open {url}"))
+    return page, f"opened {url} → now at {page.url}"
+
+
+async def _press(page: Any, key: str | None, n: int, result: ExplorationResult) -> tuple[Any, str]:
+    if key not in guardrails.KEYS:
+        return page, f"refused: key {key!r} is not one of {', '.join(sorted(guardrails.KEYS))}"
+    page = await _following(page, page.keyboard.press(key))
+    result.steps.append(_stored(n, "PRESS", value=key, description=f"Press {key}"))
+    return page, f"pressed {key} → now at {page.url}"
+
+
+def _refusal(element: PageElement, name: str, action: str, value: str | None, goal: str, allowed: set[str]) -> str | None:
+    """Why the guardrails refuse *action* on *element* (None: allowed): a risky control
+    the goal does not name, a typed value the goal did not give, an option the list lacks."""
+    why = guardrails.risky_reason(element.label, element.href, goal, texts=element.texts, targets=element.targets)
+    if why:
+        return f"refused {action} on {name}: {why}"
+    if action == "fill":
+        why = guardrails.typed_value_reason(value, allowed)
+        if why:
+            return f"refused to type {value!r} into {name}: {why}"
+    if action == "select" and value not in (element.options or []) and value not in allowed:
+        return f"refused: {value!r} is not an option of {name} ({', '.join(element.options or [])})"
+    return None
+
+
+async def _perform(page: Any, target: Any, action: str, value: str | None) -> Any:
+    """Do *action* on *target*; returns the page to continue on (a click may open a tab)."""
+    if action == "click":
+        return await _following(page, target.click(timeout=ACTION_TIMEOUT_MS))
+    if action == "fill":
+        await target.fill(value or "", timeout=ACTION_TIMEOUT_MS)
+    elif action == "select":
+        await target.select_option(label=value, timeout=ACTION_TIMEOUT_MS)
+    elif action in ("check", "uncheck", "hover"):
+        await getattr(target, action)(timeout=ACTION_TIMEOUT_MS)
+    return page
+
+
+_VERBS = {"click": "Click", "fill": "Type into", "select": "Choose in", "check": "Tick", "uncheck": "Untick",
+          "hover": "Hover over"}
+
+
+def _record(result: ExplorationResult, n: int, element: PageElement, locator: str, action: str, value: str | None) -> None:
+    """Store the step for the replay, and the element's other locators for healing it later."""
+    result.steps.append(_stored(n, action.upper(), target=locator,
+                                value=value if action in ("fill", "select") else None,
+                                description=f'{_VERBS[action]} "{element.label or locator}"'))
+    fallbacks = [loc for loc in [element.primary, *element.fallbacks] if loc != locator]
+    if fallbacks and not any(t["locator"] == locator for t in result.healing_targets):
+        result.healing_targets.append({"locator": locator, "fallback_locators": fallbacks, "fingerprint": None})
 
 
 def _stored(n: int, action: str, *, target: str | None = None, value: str | None = None, description: str) -> dict[str, Any]:
