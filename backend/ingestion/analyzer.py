@@ -163,55 +163,66 @@ def analyze_repo(root: Path, *, source: str | None = None, name: str | None = No
 
     langs: dict[str, LanguageStat] = {}
     tests: dict[str, list[str]] = {}
-
     for path in files:
-        r = rel(path)
-        lang = LANGUAGES.get(path.suffix.lower())
-        text = _read_text(path) if lang or _is_config(path) or path.name.startswith(".env") else None
-
-        if lang:
-            stat = langs.setdefault(lang, LanguageStat())
-            stat.files += 1
-            if text is not None:
-                stat.lines += text.count("\n") + 1
-
-        suite = _test_framework(path, r)
-        if suite:
-            tests.setdefault(suite, []).append(r)
-
-        if _is_config(path):
-            bp.config_files.append(r)
-
-        if path.name.startswith(".env") and not path.name.endswith((".example", ".sample", ".template")):
-            bp.risks.append(Risk(kind="Committed .env file", file=r, detail="Environment files often hold secrets; keep them out of version control."))
-
-        if text is not None and lang:
-            if not suite:  # fixtures in tests are not the app's real routes
-                bp.routes += _routes(text, r, path.suffix.lower())
-            bp.risks += _secrets(text, r, in_tests=bool(suite) or "/tests/" in f"/{r}" or r.startswith("test"))
-            bp.risks += _debug_flags(text, r)
-            if not suite and "/tests/" not in f"/{r}" and not r.startswith("test"):
-                bp.risks += _auth_risks(text, r)
-        elif text is not None and path.name.startswith(".env"):
-            bp.risks += _secrets(text, r)
+        _scan_file(bp, path, rel(path), langs, tests)
 
     bp.languages = dict(sorted(langs.items(), key=lambda kv: -kv[1].lines))
     bp.test_suites = [TestSuite(framework=f, files=len(v), examples=v[:5]) for f, v in sorted(tests.items())]
     bp.dependencies = _dependencies(root)
     bp.frameworks = _frameworks(bp.dependencies, tests)
-    # A pages/ folder is a router only in a Next.js app (elsewhere,
-    # src/pages/AuthPage.tsx is just a component, not a /AuthPage URL);
-    # app/**/page.tsx and route.ts files are Next.js's own naming
-    is_next = "next" in bp.dependencies.get("npm", []) or any(f.name.startswith("next.config.") for f in files)
-    if not is_next:
-        bp.routes = [r for r in bp.routes if not (r.from_file and re.search(r"(?:^|/)pages/", r.file))]
-    unique: dict[tuple[str, str], Route] = {}
-    for route in bp.routes:
-        unique.setdefault((route.method, route.path), route)
-    bp.routes = list(unique.values())
+    bp.routes = _served_routes(bp.routes, files, bp.dependencies)
     bp.entry_points = _entry_points(root, files, rel)
     bp.routes = bp.routes[:500]
     return bp
+
+
+def _scan_file(bp: Blueprint, path: Path, r: str, langs: dict[str, LanguageStat], tests: dict[str, list[str]]) -> None:
+    """What one file adds: its language and lines, the test suite it belongs to, and the
+    config, routes and risks it holds."""
+    lang = LANGUAGES.get(path.suffix.lower())
+    is_env = path.name.startswith(".env")
+    text = _read_text(path) if lang or _is_config(path) or is_env else None
+
+    if lang:
+        stat = langs.setdefault(lang, LanguageStat())
+        stat.files += 1
+        if text is not None:
+            stat.lines += text.count("\n") + 1
+
+    suite = _test_framework(path, r)
+    if suite:
+        tests.setdefault(suite, []).append(r)
+
+    if _is_config(path):
+        bp.config_files.append(r)
+
+    if is_env and not path.name.endswith((".example", ".sample", ".template")):
+        bp.risks.append(Risk(kind="Committed .env file", file=r, detail="Environment files often hold secrets; keep them out of version control."))
+
+    if text is not None and lang:
+        in_tests = bool(suite) or "/tests/" in f"/{r}" or r.startswith("test")
+        if not suite:  # fixtures in tests are not the app's real routes
+            bp.routes += _routes(text, r, path.suffix.lower())
+        bp.risks += _secrets(text, r, in_tests=in_tests)
+        bp.risks += _debug_flags(text, r)
+        if not in_tests:
+            bp.risks += _auth_risks(text, r)
+    elif text is not None and is_env:
+        bp.risks += _secrets(text, r)
+
+
+def _served_routes(routes: list[Route], files: list[Path], dependencies: dict[str, list[str]]) -> list[Route]:
+    """The routes found, once per method and path, without pages/ files outside a Next.js app."""
+    # A pages/ folder is a router only in a Next.js app (elsewhere,
+    # src/pages/AuthPage.tsx is just a component, not a /AuthPage URL);
+    # app/**/page.tsx and route.ts files are Next.js's own naming
+    is_next = "next" in dependencies.get("npm", []) or any(f.name.startswith("next.config.") for f in files)
+    if not is_next:
+        routes = [r for r in routes if not (r.from_file and re.search(r"(?:^|/)pages/", r.file))]
+    unique: dict[tuple[str, str], Route] = {}
+    for route in routes:
+        unique.setdefault((route.method, route.path), route)
+    return list(unique.values())
 
 
 # ---------------------------------------------------------------------------
@@ -336,55 +347,66 @@ def _client_routes(text: str, rel: str, suffix: str) -> list[Route]:
     return found
 
 
+# Which files each kind of route pattern reads (by suffix and the file's path in the repository)
+_PATTERN_FILES = {
+    "python": lambda suffix, rel: suffix == ".py",
+    "js": lambda suffix, rel: suffix in (".js", ".ts", ".mjs", ".cjs"),
+    "java": lambda suffix, rel: suffix in (".java", ".kt"),
+    "django": lambda suffix, rel: suffix == ".py" and rel.endswith("urls.py"),
+    "ruby": lambda suffix, rel: rel.endswith("config/routes.rb"),
+    "php": lambda suffix, rel: suffix == ".php" and "/routes/" in f"/{rel}",
+    "go": lambda suffix, rel: suffix == ".go",
+}
+# A framework's word for "any method" (or for a page, VIEW) as the route's HTTP method
+_METHOD_ALIASES = {"ROUTE": "ANY", "ALL": "ANY", "REQUEST": "ANY", "PATH": "ANY", "RE_PATH": "ANY", "URL": "ANY",
+                   "REGISTER": "ANY", "MATCH": "ANY", "RESOURCES": "ANY", "RESOURCE": "ANY", "VIEW": "GET",
+                   "HANDLEFUNC": "ANY", "HANDLE": "ANY"}
+
+
+def _in_comment(text: str, start: int) -> bool:
+    """A match on a commented-out line: an example in a comment, not a real route."""
+    line_start = text.rfind("\n", 0, start) + 1
+    return text[line_start:start].lstrip().startswith(("#", "//", "*", "/*"))
+
+
+def _route_path(kind: str, path: str, rel: str, prefix: str) -> str:
+    """The path as a visitor requests it: parameters as <name>, a router's prefix and Laravel's /api added."""
+    if kind == "php" and rel.endswith("routes/api.php"):
+        path = "/api/" + path.lstrip("/")  # Laravel serves routes/api.php under /api
+    if kind in ("ruby", "php", "go"):
+        # :id (Rails, gin, chi) and {id} / {id?} (Laravel, chi) -> <id>
+        path = re.sub(r":(\w+)|\{(\w+)\??\}", lambda p: f"<{p.group(1) or p.group(2)}>", path)
+        path = "/" + path.lstrip("/")
+    if kind == "python":
+        path = prefix + path
+    if kind == "django":
+        path = re.sub(r"^\^|/?\??\$$", "", path)  # regex anchors: ^articles/feed/?$ -> articles/feed
+        path = re.sub(r"\(\?P<(\w+)>[^)]*\)", r"<\1>", path)  # (?P<slug>[-\w]+) -> <slug>
+        path = "/" + path.lstrip("/")
+    return path or "/"
+
+
+def _listed_methods(text: str, end: int) -> list[str]:
+    """``methods=["GET", "POST"]`` in a Flask route's call; empty when none is listed."""
+    listed = _FLASK_METHODS.search(text[end: text.find(")", end) + 1])
+    return [x.strip(" '\"").upper() for x in listed.group(1).split(",") if x.strip(" '\"")] if listed else []
+
+
 def _routes(text: str, rel: str, suffix: str) -> list[Route]:
     routes = _client_routes(text, rel, suffix)
     prefixes = dict(ROUTER_PREFIX.findall(text)) if suffix == ".py" else {}
     for pattern, kind in ROUTE_PATTERNS:
-        if kind == "python" and suffix != ".py":
-            continue
-        if kind == "js" and suffix not in (".js", ".ts", ".mjs", ".cjs"):
-            continue
-        if kind == "java" and suffix not in (".java", ".kt"):
-            continue
-        if kind == "django" and not (suffix == ".py" and rel.endswith("urls.py")):
-            continue
-        if kind == "ruby" and not rel.endswith("config/routes.rb"):
-            continue
-        if kind == "php" and not (suffix == ".php" and "/routes/" in f"/{rel}"):
-            continue
-        if kind == "go" and suffix != ".go":
+        if kind in _PATTERN_FILES and not _PATTERN_FILES[kind](suffix, rel):
             continue
         for m in pattern.finditer(text):
-            line_start = text.rfind("\n", 0, m.start()) + 1
-            if text[line_start:m.start()].lstrip().startswith(("#", "//", "*", "/*")):
-                continue  # example in a comment, not a real route
-            groups = m.groups()[-2:]  # (method, path); python pattern has a leading router-variable group
-            method = groups[0].upper()
-            method = {"ROUTE": "ANY", "ALL": "ANY", "REQUEST": "ANY", "PATH": "ANY", "RE_PATH": "ANY",
-                      "URL": "ANY", "REGISTER": "ANY", "MATCH": "ANY", "RESOURCES": "ANY", "RESOURCE": "ANY",
-                      "VIEW": "GET", "HANDLEFUNC": "ANY", "HANDLE": "ANY"}.get(method, method)
-            path = groups[1]
-            if kind == "go" and not path.startswith("/"):
+            if _in_comment(text, m.start()):
+                continue
+            raw_method, raw_path = m.groups()[-2:]  # python patterns have a leading router-variable group
+            if kind == "go" and not raw_path.startswith("/"):
                 continue  # http.Get("https://...") is a client call, not a route
-            if kind == "php" and rel.endswith("routes/api.php"):
-                path = "/api/" + path.lstrip("/")  # Laravel serves routes/api.php under /api
-            if kind in ("ruby", "php", "go"):
-                # :id (Rails, gin, chi) and {id} / {id?} (Laravel, chi) -> <id>
-                path = re.sub(r":(\w+)|\{(\w+)\??\}", lambda p: f"<{p.group(1) or p.group(2)}>", path)
-                path = "/" + path.lstrip("/")
-            if kind == "python":
-                path = prefixes.get(m.group("var"), "") + path
-            if kind == "django":
-                path = re.sub(r"^\^|/?\??\$$", "", path)  # regex anchors: ^articles/feed/?$ -> articles/feed
-                path = re.sub(r"\(\?P<(\w+)>[^)]*\)", r"<\1>", path)  # (?P<slug>[-\w]+) -> <slug>
-                path = "/" + path.lstrip("/")
-            path = path or "/"
-            methods = [method]
-            if method == "ANY" and kind == "python":
-                call = text[m.end(): text.find(")", m.end()) + 1]
-                listed = _FLASK_METHODS.search(call)
-                if listed:
-                    methods = [x.strip(" '\"").upper() for x in listed.group(1).split(",") if x.strip(" '\"")] or methods
+            method = _METHOD_ALIASES.get(raw_method.upper(), raw_method.upper())
+            path = _route_path(kind, raw_path, rel, prefixes.get(m.group("var"), "") if kind == "python" else "")
+            methods = (method == "ANY" and kind == "python" and _listed_methods(text, m.end())) or [method]
             line = text.count("\n", 0, m.start()) + 1
             routes += [Route(method=meth, path=path, file=rel, line=line) for meth in methods]
     return routes + _file_routes(rel)
