@@ -30,6 +30,8 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
+from dataclasses import field as dc_field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -690,20 +692,33 @@ async def _analyze_pages(urls: list[str], session: dict | None = None) -> dict[s
     return {u: p for u, p in zip(urls, found, strict=True) if p}
 
 
-async def _plan(db: Store, project: Record, analysis: dict[str, Any],
-                blueprint: dict[str, Any] | None, snapshot: dict[str, Any] | None = None) -> tuple[Record, list[Record], str]:
-    """Plan the run's tests and save them as test cases.  *snapshot*, when
-    given, receives the other pages analyzed (for the report's page audit)."""
-    owner = project.get("owner_uid")
+@dataclass
+class _Plan:
+    """What the plan stage builds up: the tests planned so far, the pages they
+    cover, and what was left out and why (for the stage's detail line)."""
+    planned: list[dict[str, Any]]
+    candidates: list[dict[str, Any]] = dc_field(default_factory=list)
+    reachable: list[dict[str, Any]] = dc_field(default_factory=list)
+    files: list[dict[str, Any]] = dc_field(default_factory=list)
+    left_out: list[str] = dc_field(default_factory=list)
+    pages: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
+    session: Any = None
+    sign_in_note: str | None = None
+    changing: int = 0
+
+
+def _application_for(db: Store, project: Record, analysis: dict[str, Any]) -> Record:
+    """The project's application at its URL, created on the first run."""
     app_url = project["app_url"]
     application = db.find_one(APPLICATIONS, project_id=project["id"], base_url=app_url)
     if application is None:
         application = db.insert(APPLICATIONS, project_id=project["id"], name=(analysis.get("page_title") or project["name"])[:60],
-                                base_url=app_url, description="Created by the automated pipeline", owner_uid=owner)
+                                base_url=app_url, description="Created by the automated pipeline", owner_uid=project.get("owner_uid"))
+    return application
 
-    profile = profile_of(project)
-    changing = await _mark_changing_text([analysis])
-    planned = suite.page_tests(analysis, project.get("prompt"))
+
+async def _reachable_pages(plan: _Plan, analysis: dict[str, Any], blueprint: dict[str, Any] | None) -> None:
+    """The candidate pages that answer, and are pages served here (not files, not the catch-all page)."""
     candidates = suite.candidate_pages(analysis, blueprint, link_limit=settings.PIPELINE_LINK_PAGES,
                                        route_limit=settings.PIPELINE_ROUTE_PAGES)
     answers = await _reachable([c["url"] for c in candidates]) if candidates else {}
@@ -719,70 +734,73 @@ async def _plan(db: Store, project: Record, analysis: dict[str, Any],
     unserved = [c for c in reachable if c["kind"] == "route" and not c.get("client")
                 and answers[c["url"]].get("digest") in fallback]
     left_out += [f"{c['label']} (answers with the site's catch-all page: not served here)" for c in unserved]
-    reachable = [c for c in reachable if c not in files and c not in unserved]
-    pages: dict[str, dict[str, Any]] = {}
-    # "Sign in first": sign in once now, so the pages behind the login are
-    # analyzed (and covered) as a signed-in visitor sees them
-    session, landing = (await _sign_in_session(planned, analysis["url"])) if project.get("sign_in_first") else (None, None)
-    sign_in_note = None
-    if session and landing and urlparse(landing).netloc == urlparse(analysis["url"]).netloc and             suite.normalize(landing) not in {suite.normalize(u) for u in [analysis["url"], *(c["url"] for c in reachable)]}:
+    plan.candidates, plan.files, plan.left_out = candidates, files, left_out
+    plan.reachable = [c for c in reachable if c not in files and c not in unserved]
+
+
+async def _sign_in_first(plan: _Plan, project: Record, analysis: dict[str, Any]) -> None:
+    """ "Sign in first": sign in once now, so the pages behind the login are
+    analyzed (and covered) as a signed-in visitor sees them."""
+    if not project.get("sign_in_first"):
+        return
+    session, landing = await _sign_in_session(plan.planned, analysis["url"])
+    plan.session = session
+    if session and landing and urlparse(landing).netloc == urlparse(analysis["url"]).netloc and \
+            suite.normalize(landing) not in {suite.normalize(u) for u in [analysis["url"], *(c["url"] for c in plan.reachable)]}:
         # Where signing in leads (a dashboard): rarely linked from the sign-in page itself
-        reachable.insert(0, {"kind": "link", "url": landing, "label": urlparse(landing).path or "/"})
-    if project.get("sign_in_first") and session is None:
+        plan.reachable.insert(0, {"kind": "link", "url": landing, "label": urlparse(landing).path or "/"})
+    if session is None:
         # No session (no sign-in test, or it did not get in): analysis would see
         # the sign-in redirect, so these pages only check they stay put
-        planned += [suite.stays_on_page_test(c) for c in reachable]
-        sign_in_note = "signed-in pages only checked to stay put: signing in while planning did not work"
-    else:
-        pages = await _analyze_pages([c["url"] for c in reachable[:settings.PIPELINE_DEEP_PAGES]], session)
-        # One hop further: pages linked only from the pages just analyzed (a
-        # blog's posts, a docs section), within the same page limits
-        hop, hop_left_out = await _second_hop(analysis, candidates, pages)
-        if hop:
-            pages.update(await _analyze_pages([c["url"] for c in hop], session))
-            reachable += hop
-        left_out += hop_left_out
-        # Text a page shows differently on each visit never becomes a check
-        changing += await _mark_changing_text(list(pages.values()), session)
-        # A page that redirected was analyzed as the page it led to: no content checks from that
-        for c in reachable:
-            page = pages.get(c["url"])
-            if page and not suite.redirected(c, page):
-                planned.append({**suite.page_check_test(c, page), **({"signed_in": True} if session else {})})
-            elif session:
-                planned.append(suite.stays_on_page_test(c))  # even signed in, it sent the visitor away
-            else:
-                # Sent elsewhere signed out (a protected page): check it stays that way
-                planned.append((page and suite.redirect_test(c, page)) or suite.render_test(c))
-        if session:
-            sign_in_note = f"signed in while planning: {plural(len(pages), 'page')} behind the login analyzed and covered"
+        plan.planned += [suite.stays_on_page_test(c) for c in plan.reachable]
+        plan.sign_in_note = "signed-in pages only checked to stay put: signing in while planning did not work"
 
-    # The AI planner sees every page analyzed above (not one that redirected
-    # elsewhere), so its tests can be journeys across the site
-    journey_pages = {c["url"]: pages[c["url"]] for c in reachable
-                     if c["url"] in pages and not suite.redirected(c, pages[c["url"]])}
-    # (AI tests run signed out: never planned across pages seen signed in)
-    extra, ai_note = ([], None) if profile.max_ai_tests == 0 else await ai_plan.ai_tests(
-        analysis, project.get("prompt"), (blueprint or {}).get("frameworks"), profile=profile,
-        pages={} if session else journey_pages)
-    planned += extra
 
-    # Breadth: a test per heading, field, button, link and image of every page
-    # analyzed above (app/pipeline/coverage.py), after the core tests
-    covered: list[dict[str, Any]] = []
-    if settings.PIPELINE_COVERAGE:
-        covered = coverage.site_coverage(analysis["url"], analysis, journey_pages)
-        if session:  # the pages behind the login run from the sign-in test's session
-            behind = {suite.normalize(u) for u in journey_pages}
-            covered = [{**t, "signed_in": True} if suite.normalize(urljoin(analysis["url"], t.get("page") or "/")) in behind
-                       else t for t in covered]
-        planned += covered
-    if snapshot is not None:
-        snapshot["pages"] = journey_pages
+async def _page_checks(plan: _Plan, analysis: dict[str, Any]) -> None:
+    """Analyze the reachable pages (and one hop further) and plan a check of each."""
+    session = plan.session
+    pages = await _analyze_pages([c["url"] for c in plan.reachable[:settings.PIPELINE_DEEP_PAGES]], session)
+    # One hop further: pages linked only from the pages just analyzed (a
+    # blog's posts, a docs section), within the same page limits
+    hop, hop_left_out = await _second_hop(analysis, plan.candidates, pages)
+    if hop:
+        pages.update(await _analyze_pages([c["url"] for c in hop], session))
+        plan.reachable += hop
+    plan.left_out += hop_left_out
+    # Text a page shows differently on each visit never becomes a check
+    plan.changing += await _mark_changing_text(list(pages.values()), session)
+    # A page that redirected was analyzed as the page it led to: no content checks from that
+    for c in plan.reachable:
+        page = pages.get(c["url"])
+        if page and not suite.redirected(c, page):
+            plan.planned.append({**suite.page_check_test(c, page), **({"signed_in": True} if session else {})})
+        elif session:
+            plan.planned.append(suite.stays_on_page_test(c))  # even signed in, it sent the visitor away
+        else:
+            # Sent elsewhere signed out (a protected page): check it stays that way
+            plan.planned.append((page and suite.redirect_test(c, page)) or suite.render_test(c))
+    if session:
+        plan.sign_in_note = f"signed in while planning: {plural(len(pages), 'page')} behind the login analyzed and covered"
+    plan.pages = pages
 
-    planned = select_by_profile(planned, profile)
-    cut = max(0, len(planned) - settings.PIPELINE_MAX_TESTS)
-    planned = planned[:settings.PIPELINE_MAX_TESTS]  # the core suite comes first, so coverage is cut first
+
+def _coverage_tests(plan: _Plan, analysis: dict[str, Any], journey_pages: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Breadth: a test per heading, field, button, link and image of every page
+    analyzed (app/pipeline/coverage.py), after the core tests."""
+    if not settings.PIPELINE_COVERAGE:
+        return []
+    covered = coverage.site_coverage(analysis["url"], analysis, journey_pages)
+    if plan.session:  # the pages behind the login run from the sign-in test's session
+        behind = {suite.normalize(u) for u in journey_pages}
+        covered = [{**t, "signed_in": True} if suite.normalize(urljoin(analysis["url"], t.get("page") or "/")) in behind
+                   else t for t in covered]
+    return covered
+
+
+def _save_planned(db: Store, project: Record, application: Record, planned: list[dict[str, Any]]) -> tuple[list[Record], int]:
+    """Save each planned test as a test case (new ones quarantined when a model
+    wrote them or they assume what the analysis could not see); returns the
+    rows and how many are new."""
     generated, created = [], 0
     for test in planned:
         external_id = f"{GENERATED_PREFIX}{project['id']}-{test['slug']}"
@@ -798,7 +816,7 @@ async def _plan(db: Store, project: Record, analysis: dict[str, Any],
         if row is None:
             row = TestCaseService.create_test_case(
                 db, application_id=application["id"], external_id=external_id, name=test["name"][:255],
-                description=description, category=test["category"], priority="normal", owner_uid=owner,
+                description=description, category=test["category"], priority="normal", owner_uid=project.get("owner_uid"),
             )
             if test["category"] == "ai" or test.get("quarantined"):
                 # A model wrote it, or it assumes what the analysis could not see (a "Log out"
@@ -814,6 +832,77 @@ async def _plan(db: Store, project: Record, analysis: dict[str, Any],
                 changes["quarantined"] = True
             row = db.update(TEST_CASES, row["id"], **changes)
         generated.append(row)
+    return generated, created
+
+
+def _plan_detail(plan: _Plan, analysis: dict[str, Any], *, generated: int, created: int, saved: list[Record],
+                 journey_pages: int, cut: int, retired: int, notes: list[str | None]) -> str:
+    """The plan stage's one line: what was planned, kept, left out, and why."""
+    from_repo = sum(1 for tc in saved if str(tc.get("external_id") or "").startswith(REPO_PREFIX))
+    repo_note, ai_note, explore_note = notes
+    detail = f"{generated + len(saved)} tests: {generated} generated ({created} new)"
+    kept_cov = coverage.counts(t for t in plan.planned if str(t.get("slug", "")).startswith("cov-"))
+    if kept_cov:
+        detail += (f" · coverage of {plural(1 + journey_pages, 'page')}: "
+                   + ", ".join(f"{n} {kind}" for kind, n in kept_cov.items()))
+    if cut:
+        detail += f" · {plural(cut, 'more planned test')} left out (PIPELINE_MAX_TESTS={settings.PIPELINE_MAX_TESTS})"
+    if saved:
+        detail += f", {len(saved)} saved" + (f" ({from_repo} from the repository's Playwright tests)" if from_repo else "")
+    if repo_note:
+        detail += f" · {repo_note}"
+    if retired:
+        detail += f" · retired {plural(retired, 'generated test')} no longer planned"
+    if plan.left_out:
+        detail += f" · left out {plural(len(plan.left_out), 'page')} that did not load: " + ", ".join(plan.left_out[:4])
+    if plan.files:
+        detail += (f" · {len(plan.files)} file or data URL(s) answered fine (checked by request, not opened as pages): "
+                   + ", ".join(c["label"] for c in plan.files[:4]))
+    hidden = (analysis.get("elements_inventory") or {}).get("hidden_controls")
+    if hidden:
+        detail += f" · {plural(hidden, 'control')} hidden on load (in a dialog, tab or menu) {'was' if hidden == 1 else 'were'} not tested"
+    if plan.sign_in_note:
+        detail += f" · {plan.sign_in_note}"
+    if plan.changing:
+        detail += f" · {plural(plan.changing, 'heading')} that {'changes' if plan.changing == 1 else 'change'} between visits (A/B tests, rotating content) not checked"
+    if ai_note:
+        detail += f" · {ai_note}"
+    if explore_note:
+        detail += f" · {explore_note}"
+    return detail
+
+
+async def _plan(db: Store, project: Record, analysis: dict[str, Any],
+                blueprint: dict[str, Any] | None, snapshot: dict[str, Any] | None = None) -> tuple[Record, list[Record], str]:
+    """Plan the run's tests and save them as test cases.  *snapshot*, when
+    given, receives the other pages analyzed (for the report's page audit)."""
+    application = _application_for(db, project, analysis)
+    profile = profile_of(project)
+    changing = await _mark_changing_text([analysis])
+    plan = _Plan(planned=suite.page_tests(analysis, project.get("prompt")))
+    await _reachable_pages(plan, analysis, blueprint)
+    await _sign_in_first(plan, project, analysis)
+    plan.changing = changing
+    if not (project.get("sign_in_first") and plan.session is None):
+        await _page_checks(plan, analysis)
+
+    # The AI planner sees every page analyzed above (not one that redirected
+    # elsewhere), so its tests can be journeys across the site
+    journey_pages = {c["url"]: plan.pages[c["url"]] for c in plan.reachable
+                     if c["url"] in plan.pages and not suite.redirected(c, plan.pages[c["url"]])}
+    # (AI tests run signed out: never planned across pages seen signed in)
+    extra, ai_note = ([], None) if profile.max_ai_tests == 0 else await ai_plan.ai_tests(
+        analysis, project.get("prompt"), (blueprint or {}).get("frameworks"), profile=profile,
+        pages={} if plan.session else journey_pages)
+    plan.planned += extra
+    plan.planned += _coverage_tests(plan, analysis, journey_pages)
+    if snapshot is not None:
+        snapshot["pages"] = journey_pages
+
+    planned = select_by_profile(plan.planned, profile)
+    cut = max(0, len(planned) - settings.PIPELINE_MAX_TESTS)
+    plan.planned = planned[:settings.PIPELINE_MAX_TESTS]  # the core suite comes first, so coverage is cut first
+    generated, created = _save_planned(db, project, application, plan.planned)
 
     # The written goal, reached once by the AI explorer and replayed from its recording
     explored, explore_note = await explore.explored_test(db, project, application, external_prefix=GENERATED_PREFIX)
@@ -826,36 +915,9 @@ async def _plan(db: Store, project: Record, analysis: dict[str, Any],
     retired = _retire_unplanned(db, all_rows, {row["id"] for row in generated})
     saved = [tc for tc in all_rows
              if not str(tc.get("external_id") or "").startswith(GENERATED_PREFIX) and not tc.get("retired")]
-    from_repo = sum(1 for tc in saved if str(tc.get("external_id") or "").startswith(REPO_PREFIX))
-    detail = f"{len(generated) + len(saved)} tests: {len(generated)} generated ({created} new)"
-    kept_cov = coverage.counts(t for t in planned if str(t.get("slug", "")).startswith("cov-"))
-    if kept_cov:
-        detail += (f" · coverage of {plural(1 + len(journey_pages), 'page')}: "
-                   + ", ".join(f"{n} {kind}" for kind, n in kept_cov.items()))
-    if cut:
-        detail += f" · {plural(cut, 'more planned test')} left out (PIPELINE_MAX_TESTS={settings.PIPELINE_MAX_TESTS})"
-    if saved:
-        detail += f", {len(saved)} saved" + (f" ({from_repo} from the repository's Playwright tests)" if from_repo else "")
-    if repo_note:
-        detail += f" · {repo_note}"
-    if retired:
-        detail += f" · retired {plural(retired, 'generated test')} no longer planned"
-    if left_out:
-        detail += f" · left out {plural(len(left_out), 'page')} that did not load: " + ", ".join(left_out[:4])
-    if files:
-        detail += (f" · {len(files)} file or data URL(s) answered fine (checked by request, not opened as pages): "
-                   + ", ".join(c["label"] for c in files[:4]))
-    hidden = (analysis.get("elements_inventory") or {}).get("hidden_controls")
-    if hidden:
-        detail += f" · {plural(hidden, 'control')} hidden on load (in a dialog, tab or menu) {'was' if hidden == 1 else 'were'} not tested"
-    if sign_in_note:
-        detail += f" · {sign_in_note}"
-    if changing:
-        detail += f" · {plural(changing, 'heading')} that {'changes' if changing == 1 else 'change'} between visits (A/B tests, rotating content) not checked"
-    if ai_note:
-        detail += f" · {ai_note}"
-    if explore_note:
-        detail += f" · {explore_note}"
+    detail = _plan_detail(plan, analysis, generated=len(generated), created=created, saved=saved,
+                          journey_pages=len(journey_pages), cut=cut, retired=retired,
+                          notes=[repo_note, ai_note, explore_note])
     return application, generated + saved, detail
 
 
@@ -1580,6 +1642,68 @@ async def _auto_pull_requests(state: _RunState, project: Record) -> None:
         _add_to_stage(state, "fix", None, "auto pull request: " + "; ".join(notes))
 
 
+def _regressions(results: list[dict[str, Any]], previous: Record | None,
+                 security: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Tests that passed in the previous run and fail now, and security findings that came back."""
+    before = {t["test_case_id"]: t["status"] for t in (previous or {}).get("tests", [])}
+    regressions = [
+        {"kind": "test", "name": r["name"], "test_case_id": r["test_case_id"], "was": before[r["test_case_id"]],
+         "now": r["status"], "error": r["error"]}
+        for r in results
+        if r["status"] == TestExecutionStatus.FAILED.value and before.get(r["test_case_id"]) in ("PASSED", "HEALED")
+    ]
+    for f in (security or {}).get("reopened", []):
+        regressions.append({"kind": "security", "name": f"{f['check_id']}: {f['title']}", "was": "resolved", "now": "open"})
+    return regressions
+
+
+def _run_summary(doc: dict[str, Any], results: list[dict[str, Any]], flaky: set[int], previous: Record | None,
+                 security: dict[str, Any] | None) -> dict[str, Any]:
+    """The run's counts: what passed and failed, what the scan proved, what the
+    broken-page check verified (without the narrative and unit tests)."""
+    counts = Counter(r["status"] for r in results)
+    # A quarantined test still runs and is reported, but cannot fail the run
+    failed = sum(1 for r in results if r["status"] == TestExecutionStatus.FAILED.value and not r.get("quarantined"))
+    findings = (security or {}).get("findings", [])
+    return {
+        "goal_untested": bool(doc.get("goal_untested")),
+        "goal_untested_parts": list(doc.get("goal_untested_parts") or []),
+        "total": len(results),
+        "passed": counts.get(TestExecutionStatus.PASSED.value, 0) + counts.get(TestExecutionStatus.HEALED.value, 0),
+        "failed": failed,
+        "healed": sum(1 for r in results if r["healed"]),
+        "flaky": len(flaky & {r["test_case_id"] for r in results}),
+        "quarantined_failed": counts.get(TestExecutionStatus.FAILED.value, 0) - failed,
+        # Only proven findings count in severity totals and the verdict; the rest are listed, not counted
+        "findings": dict(Counter(f["severity"] for f in findings if f.get("tier") == "proven")) if security else None,
+        "unconfirmed": sum(1 for f in findings if f.get("tier") == "unconfirmed"),
+        "hardening": sum(1 for f in findings if f.get("tier") == "hardening"),
+        # Passing tests the broken-page check showed fail when their page breaks
+        "verified": sum(1 for r in results if r.get("acceptance") == "verified"
+                        and r["status"] in (TestExecutionStatus.PASSED.value, TestExecutionStatus.HEALED.value)),
+        "render_only": sum(1 for r in results if r.get("acceptance") in ("unverifiable", "asserts_nothing")),
+        "previous_run_id": previous["id"] if previous else None,
+        "visual_changes": sum(1 for r in results if r.get("visual_changed")),
+        "database": doc.get("database"),
+    }
+
+
+def _report_detail(summary: dict[str, Any], unit: dict[str, Any], regressions: list[dict[str, Any]],
+                   previous: Record | None) -> str:
+    """The report stage's one line."""
+    detail = f"{summary['passed']}/{summary['total']} passed"
+    if unit.get("status") == "failed":
+        detail += f" · repository tests failed ({unit.get('detail')})"
+    if regressions:
+        detail += f" · {plural(len(regressions), 'regression')}"
+    if summary["visual_changes"]:
+        detail += f" · {plural(summary['visual_changes'], 'visual change')} to review"
+    detail += f" · compared with run #{previous['id']}" if previous else " · first run"
+    if line := dbsource.summary_line(summary["database"]):
+        detail += f" · {line}"
+    return detail
+
+
 def _report(state: _RunState, project: Record, results: list[dict[str, Any]], security: dict[str, Any] | None) -> None:
     db = state.db
     state.stage("report", "running")
@@ -1590,53 +1714,15 @@ def _report(state: _RunState, project: Record, results: list[dict[str, Any]], se
     flaky = flaky_tests([r.get("tests") or [] for r in reversed(finished[:FLAKY_WINDOW])], results)
     for r in results:
         r["flaky"] = r["test_case_id"] in flaky
-    before = {t["test_case_id"]: t["status"] for t in (previous or {}).get("tests", [])}
-    regressions = [
-        {"kind": "test", "name": r["name"], "test_case_id": r["test_case_id"], "was": before[r["test_case_id"]],
-         "now": r["status"], "error": r["error"]}
-        for r in results
-        if r["status"] == TestExecutionStatus.FAILED.value and before.get(r["test_case_id"]) in ("PASSED", "HEALED")
-    ]
-    for f in (security or {}).get("reopened", []):
-        regressions.append({"kind": "security", "name": f"{f['check_id']}: {f['title']}", "was": "resolved", "now": "open"})
-
-    counts = Counter(r["status"] for r in results)
-    # A quarantined test still runs and is reported, but cannot fail the run
-    failed = sum(1 for r in results if r["status"] == TestExecutionStatus.FAILED.value and not r.get("quarantined"))
-    summary = {
-        "goal_untested": bool(state.doc.get("goal_untested")),
-        "goal_untested_parts": list(state.doc.get("goal_untested_parts") or []),
-        "total": len(results),
-        "passed": counts.get(TestExecutionStatus.PASSED.value, 0) + counts.get(TestExecutionStatus.HEALED.value, 0),
-        "failed": failed,
-        "healed": sum(1 for r in results if r["healed"]),
-        "flaky": len(flaky & {r["test_case_id"] for r in results}),
-        "quarantined_failed": counts.get(TestExecutionStatus.FAILED.value, 0) - failed,
-        # Only proven findings count in severity totals and the verdict; the rest are listed, not counted
-        "findings": dict(Counter(f["severity"] for f in (security or {}).get("findings", [])
-                                 if f.get("tier") == "proven")) if security else None,
-        "unconfirmed": sum(1 for f in (security or {}).get("findings", []) if f.get("tier") == "unconfirmed"),
-        "hardening": sum(1 for f in (security or {}).get("findings", []) if f.get("tier") == "hardening"),
-        # Passing tests the broken-page check showed fail when their page breaks
-        "verified": sum(1 for r in results if r.get("acceptance") == "verified"
-                        and r["status"] in (TestExecutionStatus.PASSED.value, TestExecutionStatus.HEALED.value)),
-        "render_only": sum(1 for r in results if r.get("acceptance") in ("unverifiable", "asserts_nothing")),
-        "previous_run_id": previous["id"] if previous else None,
-        "visual_changes": sum(1 for r in results if r.get("visual_changed")),
-        "database": state.doc.get("database"),
-    }
+    regressions = _regressions(results, previous, security)
+    summary = _run_summary(state.doc, results, flaky, previous, security)
     summary["narrative"] = run_summary(summary, results, regressions)
     unit = state.doc.get("unit_tests") or {}
     summary["unit_tests"] = ({k: unit.get(k) for k in ("source", "status", "passed", "failed", "running", "framework")}
                              if unit else None)
+    failed = summary["failed"]
     status = "failed" if failed or unit.get("status") == "failed" else "passed"
-    state.stage("report", "done", f"{summary['passed']}/{summary['total']} passed"
-                                  + (f" · repository tests failed ({unit.get('detail')})" if unit.get("status") == "failed" else "")
-                                  + (f" · {plural(len(regressions), 'regression')}" if regressions else "")
-                                  + (f" · {plural(summary['visual_changes'], 'visual change')} to review"
-                                     if summary["visual_changes"] else "")
-                                  + (f" · compared with run #{previous['id']}" if previous else " · first run")
-                                  + (f" · {line}" if (line := dbsource.summary_line(summary["database"])) else ""))
+    state.stage("report", "done", _report_detail(summary, unit, regressions, previous))
     state.save(status=status, summary=summary, regressions=regressions, tests=results, finished_at=now_iso(),
                security_findings=_findings_for_report(security))
     _finish_project(db, project, state)
