@@ -14,7 +14,6 @@ import pytest
 from app.config import settings
 from app.github import GitHubError
 from app.pipeline import ai_fix, runner, unit_tests
-from ingestion import SourceError
 
 GITHUB = "https://github.com/acme/shop"
 CI_FAILED = {"source": "ci", "status": "failed", "passed": 3, "failed": 1, "detail": "CI on aaaaaaa: 3 passed, 1 failed"}
