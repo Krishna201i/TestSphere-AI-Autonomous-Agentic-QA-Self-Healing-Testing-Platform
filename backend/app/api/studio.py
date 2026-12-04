@@ -29,12 +29,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
+from app.api.pipelines import _ensure_startable
 from app.api.projects import owned_project
 from app.auth import User, actor_for, ensure_owned, get_current_user
 from app.config import settings
 from app.database.session import get_db
 from app.database.store import Record, Store
 from app.models import APPLICATIONS, TEST_CASES
+from app.pipeline.runner import start_run
 from app.ratelimit import limit_runs
 from app.services import test_studio as studio
 from app.services.security_service import record_audit
@@ -267,6 +269,34 @@ async def update_studio_test(project_id: int, test_id: int, body: SaveRequest, d
         changes["version"] = int(tc.get("version") or 1) + 1
     tc = await asyncio.to_thread(db.update, TEST_CASES, tc["id"], **changes)
     return _view(db, tc)
+
+
+@router.post("/projects/{project_id}/studio/tests/{test_id}/run", status_code=status.HTTP_202_ACCEPTED)
+async def run_studio_test(project_id: int, test_id: int, db: Store = Depends(get_db),
+                          user: User = Depends(limit_runs)) -> dict[str, Any]:
+    """Run one saved test as a pipeline run of its own: in Runs, with its report, steps and trace."""
+    project = await asyncio.to_thread(owned_project, db, user, project_id)
+    tc = await asyncio.to_thread(_studio_test, db, user, project, test_id)
+    actor = await asyncio.to_thread(actor_for, user, None)
+    await asyncio.to_thread(_ensure_startable, db, project)
+    # start_run stays on the event loop, where it schedules the run (inline mode)
+    return start_run(db, project, trigger="manual", actor=actor, detail=f"Saved test: {tc['name']}",
+                     test_case_id=tc["id"])
+
+
+@router.delete("/projects/{project_id}/studio/tests/{test_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_studio_test(project_id: int, test_id: int, db: Store = Depends(get_db),
+                             user: User = Depends(get_current_user)) -> None:
+    """Delete a saved test. Its executions stay: past runs show their steps and trace from them."""
+    project = await asyncio.to_thread(owned_project, db, user, project_id)
+    tc = await asyncio.to_thread(_studio_test, db, user, project, test_id)
+    await asyncio.to_thread(_delete_studio_test, db, user, project, tc)
+
+
+def _delete_studio_test(db: Store, user: User, project: Record, tc: Record) -> None:
+    db.delete(TEST_CASES, tc["id"])
+    record_audit(db, actor=actor_for(user, None), kind="qa", ref=str(tc["id"]), owner_uid=project.get("owner_uid"),
+                 message=f"Deleted the saved test '{tc['name']}'")
 
 
 @router.get("/studio/tests/{test_id}/playwright", response_class=PlainTextResponse)

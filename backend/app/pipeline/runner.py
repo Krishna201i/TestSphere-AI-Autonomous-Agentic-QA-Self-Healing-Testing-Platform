@@ -137,7 +137,8 @@ def cancel_run(db: Store, run: Record) -> Record:
 
 
 def create_run(db: Store, project: Record, *, trigger: str, actor: str, detail: str | None = None,
-               ingest: bool = False, commit_sha: str | None = None) -> Record:
+               ingest: bool = False, commit_sha: str | None = None, test_case_id: int | None = None) -> Record:
+    """A queued run of the whole pipeline, or of one saved test (*test_case_id*)."""
     if trigger not in TRIGGERS:
         raise ValueError(f"Unknown trigger {trigger!r}")
     return db.insert(
@@ -148,13 +149,16 @@ def create_run(db: Store, project: Record, *, trigger: str, actor: str, detail: 
         stages=[{"key": k, "label": label, "status": "pending", "detail": None, "started_at": None, "finished_at": None}
                 for k, label in STAGES],
         tests=[], summary=None, regressions=[], started_at=None, finished_at=None, commit_sha=commit_sha,
+        test_case_id=test_case_id,
     )
 
 
 def start_run(db: Store, project: Record, *, trigger: str, actor: str, detail: str | None = None,
-              ingest: bool = False, executor: Callable[[int], Any] | None = None, commit_sha: str | None = None) -> Record:
+              ingest: bool = False, executor: Callable[[int], Any] | None = None, commit_sha: str | None = None,
+              test_case_id: int | None = None) -> Record:
     """Create a run; execute it in the background here, or leave it queued for a worker."""
-    run = create_run(db, project, trigger=trigger, actor=actor, detail=detail, ingest=ingest, commit_sha=commit_sha)
+    run = create_run(db, project, trigger=trigger, actor=actor, detail=detail, ingest=ingest, commit_sha=commit_sha,
+                     test_case_id=test_case_id)
     if settings.PIPELINE_EXECUTION != "worker" or executor is not None:
         task = asyncio.get_running_loop().create_task((executor or execute_run)(run["id"]))
         _tasks.add(task)
@@ -302,7 +306,8 @@ async def execute_run(run_id: int, orchestrator: Any = None, scanner: Any = None
         finished = db.get(PIPELINE_RUNS, run_id)
         try:
             current = db.get(PROJECTS, project["id"]) or project
-            if cancelled:  # no notification, commit status or deploy for a cancelled run
+            # No notification, commit status or deploy for a cancelled run or one saved test's
+            if cancelled or run.get("test_case_id"):
                 _start_pending_push(db, current)
                 return finished
             await notify_run(current, finished)
@@ -391,6 +396,9 @@ async def _execute(state: _RunState, project: Record, orchestrator: Any, scanner
         state.skip_rest("Not run: the project has no app URL")
         state.save(status="error", error="Set the project's app URL to run the pipeline.", finished_at=now_iso())
         return
+    if state.doc.get("test_case_id"):
+        await _execute_saved_test(state, project, orchestrator)
+        return
 
     blueprint = await _stage_codebase(state, project)
     analysis = await _stage_analyze(state, project, app_url)
@@ -425,6 +433,25 @@ async def _execute(state: _RunState, project: Record, orchestrator: Any, scanner
 
     # ── report ──
     _report(state, project, results, security)
+
+
+SAVED_TEST_ONLY = "Not run: this run is one saved test"
+
+
+async def _execute_saved_test(state: _RunState, project: Record, orchestrator: Any) -> None:
+    """Run one saved test (Test Studio's Run) as a run of its own, with the usual report."""
+    tc = state.db.get(TEST_CASES, state.doc["test_case_id"])
+    if tc is None:
+        state.end("The saved test was deleted.")
+        return
+    for key in ("codebase", "analyze", "plan"):
+        state.stage(key, "skipped", SAVED_TEST_ONLY)
+    # Quarantine keeps an unproven test from failing full runs; run on its own, its result is the run's
+    results = await _stage_execute(state, [{**tc, "quarantined": False}], orchestrator, project.get("owner_uid"))
+    _stage_heal(state, results)
+    for key in ("security", "unit", "fix"):
+        state.stage(key, "skipped", SAVED_TEST_ONLY)
+    _report(state, project, results, None)
 
 
 async def _stage_analyze(state: _RunState, project: Record, app_url: str) -> dict[str, Any] | None:
@@ -1742,7 +1769,9 @@ def _report(state: _RunState, project: Record, results: list[dict[str, Any]], se
     state.stage("report", "running")
     finished = [r for r in db.find(PIPELINE_RUNS, project_id=project["id"], order_by="id", descending=True,
                                    limit=FLAKY_WINDOW + 5)
-                if r["id"] < state.id and r["status"] in ("passed", "failed")]
+                # Like with like: a full run with full runs, one saved test's run with its own
+                if r["id"] < state.id and r["status"] in ("passed", "failed")
+                and r.get("test_case_id") == state.doc.get("test_case_id")]
     previous = finished[0] if finished else None
     flaky = flaky_tests([r.get("tests") or [] for r in reversed(finished[:FLAKY_WINDOW])], results)
     for r in results:
@@ -1787,5 +1816,7 @@ def _findings_for_report(security: dict[str, Any] | None) -> list[dict[str, Any]
 
 
 def _finish_project(db: Store, project: Record, state: _RunState) -> None:
+    if state.doc.get("test_case_id"):
+        return  # one saved test's run does not stand for the project's last run
     db.update(PROJECTS, project["id"], last_run_id=state.id, last_run_status=state.doc["status"],
               last_run_at=state.doc.get("finished_at") or now_iso())

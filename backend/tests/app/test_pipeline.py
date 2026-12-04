@@ -309,6 +309,51 @@ def test_saved_tests_run_alongside_generated_ones(fresh_store, stub_network):
     assert "My checkout test" in orch.ran
 
 
+def run_saved(db, project, test_case_id, orchestrator):
+    run = runner.create_run(db, project, trigger="manual", actor="tester", detail="Saved test", test_case_id=test_case_id)
+    return asyncio.run(runner.execute_run(run["id"], orchestrator=orchestrator, scanner=OutOfScope()))
+
+
+def test_a_saved_test_runs_alone_as_its_own_run(fresh_store, stub_network):
+    project = make_project(fresh_store)
+    full = run_once(fresh_store, project, FakeOrchestrator({}), OutOfScope())
+    app_id = fresh_store.find(TEST_CASES)[0]["application_id"]
+    tc = fresh_store.insert(TEST_CASES, application_id=app_id, external_id="studio-1-x", name="My checkout test",
+                            description=json.dumps({"steps": []}), owner_uid="local-dev", version=1)
+    orch = FakeOrchestrator({"checkout": ("FAILED", "Timeout")})
+    first = run_saved(fresh_store, project, tc["id"], orch)
+
+    assert orch.ran == ["My checkout test"]
+    assert first["status"] == "failed" and [t["name"] for t in first["tests"]] == ["My checkout test"]
+    assert {s["key"]: s["status"] for s in first["stages"]} == {
+        "codebase": "skipped", "analyze": "skipped", "plan": "skipped", "execute": "failed", "heal": "done",
+        "security": "skipped", "unit": "skipped", "fix": "skipped", "report": "done"}
+    # Compared only with runs of the same test; the project's last full run still stands
+    assert first["summary"]["previous_run_id"] is None and first["regressions"] == []
+    assert fresh_store.get(PROJECTS, project["id"])["last_run_id"] == full["id"]
+
+    second = run_saved(fresh_store, project, tc["id"], FakeOrchestrator({}))
+    assert second["status"] == "passed" and second["summary"]["previous_run_id"] == first["id"]
+    again = run_once(fresh_store, project, FakeOrchestrator({}), OutOfScope())
+    assert again["summary"]["previous_run_id"] == full["id"]  # a full run is compared with full runs
+
+
+def test_a_quarantined_saved_test_run_on_its_own_fails_its_run(fresh_store, stub_network):
+    project = make_project(fresh_store)
+    run_once(fresh_store, project, FakeOrchestrator({}), OutOfScope())
+    app_id = fresh_store.find(TEST_CASES)[0]["application_id"]
+    tc = fresh_store.insert(TEST_CASES, application_id=app_id, external_id="studio-1-q", name="Unproven test",
+                            description=json.dumps({"steps": []}), owner_uid="local-dev", version=1, quarantined=True)
+    run = run_saved(fresh_store, project, tc["id"], FakeOrchestrator({"Unproven": ("FAILED", "Timeout")}))
+    assert run["status"] == "failed"  # quarantine keeps it from failing full runs, not its own
+
+
+def test_a_saved_test_deleted_before_its_run_ends_the_run_saying_so(fresh_store, stub_network):
+    project = make_project(fresh_store)
+    run = run_saved(fresh_store, project, 999, FakeOrchestrator({}))
+    assert run["status"] == "error" and run["error"] == "The saved test was deleted."
+
+
 def test_restart_marks_unfinished_runs(fresh_store):
     run = runner.create_run(fresh_store, make_project(fresh_store), trigger="manual", actor="t")
     assert runner.recover_interrupted(fresh_store) == 1

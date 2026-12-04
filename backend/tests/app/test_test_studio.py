@@ -276,6 +276,43 @@ def test_saved_test_is_a_trusted_saved_test_case_the_pipeline_runs(client, proje
     assert [t["id"] for t in listed] == [saved["id"]]
 
 
+def _save(client, project, name="Sign in"):
+    res = client.post(f"/projects/{project['id']}/studio/tests", json={"name": name, "steps": GOOD_STEPS})
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def test_run_starts_a_pipeline_run_of_only_that_test(client, project, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "worker")  # stays queued: the worker would run it
+    saved = _save(client, project)
+    res = client.post(f"/projects/{project['id']}/studio/tests/{saved['id']}/run")
+    assert res.status_code == 202, res.text
+    run = res.json()
+    assert run["test_case_id"] == saved["id"] and run["status"] == "queued"
+    assert run["project_id"] == project["id"] and run["trigger_detail"] == "Saved test: Sign in"
+    assert [r["id"] for r in client.get(f"/api/pipelines/runs?project_id={project['id']}").json()] == [run["id"]]  # in Runs
+    # One run at a time per project, as for the whole pipeline
+    assert client.post(f"/projects/{project['id']}/studio/tests/{saved['id']}/run").status_code == 409
+
+
+def test_delete_removes_a_saved_test_and_keeps_the_evidence_its_runs_show(client, project):
+    saved = _save(client, project)
+    execution = client.post("/test-executions", json={"test_case_id": saved["id"]}).json()
+    assert client.delete(f"/projects/{project['id']}/studio/tests/{saved['id']}").status_code == 204
+    assert client.get(f"/projects/{project['id']}/studio/tests").json() == []
+    assert client.get(f"/test-executions/{execution['id']}").status_code == 200  # a run's steps and trace
+    assert client.delete(f"/projects/{project['id']}/studio/tests/{saved['id']}").status_code == 404
+
+
+def test_only_this_projects_studio_tests_can_be_run_or_deleted(client, project):
+    saved = _save(client, project)
+    other = client.post("/projects", json={"name": "Other", "app_url": URL}).json()
+    assert client.post(f"/projects/{other['id']}/studio/tests/{saved['id']}/run").status_code == 404
+    assert client.delete(f"/projects/{other['id']}/studio/tests/{saved['id']}").status_code == 404
+
+
 def test_a_test_with_an_unverified_step_is_saved_quarantined(client, project):
     saved = client.post(f"/projects/{project['id']}/studio/tests",
                         json={"name": "Later page", "steps": [*GOOD_STEPS, {"action": "CLICK", "target": "#gone"}]}).json()
