@@ -58,8 +58,10 @@ def fresh_artifacts():
 @pytest.fixture(autouse=True)
 def fresh_rate_limits():
     """Rate-limit counts never carry over between tests."""
-    from app import ratelimit
+    from app import ratelimit, worker
 
     ratelimit.reset()
+    worker.reset_fairness()
     yield
     ratelimit.reset()
+    worker.reset_fairness()

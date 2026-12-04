@@ -6,8 +6,8 @@ process executes them, so browser runs no longer share the API's memory and
 queued runs survive API restarts or sleep.  It also runs the scheduler
 (``SCHEDULER_ENABLED``), so scheduled runs keep firing while the API sleeps.
 
-- Claim: the oldest queued run is taken with ``Store.update_if`` (queued →
-  running), so several workers never execute the same run.
+- Claim: fair across users (``claim_next``), taken with ``Store.update_if``
+  (queued → running), so several workers never execute the same run.
 - Heartbeat: ``heartbeat_at`` is refreshed while a run executes; a running
   run whose heartbeat is older than ``WORKER_STALE_SECONDS`` belonged to a
   worker that died, and is marked interrupted (never silently re-run: a
@@ -33,6 +33,8 @@ import logging
 import os
 import signal
 import socket
+import time
+from collections import Counter, deque
 from datetime import UTC, datetime, timedelta
 
 from app import worker_alive
@@ -69,12 +71,36 @@ def _parse(stamp: str | None) -> datetime | None:
     return parsed.replace(tzinfo=UTC) if parsed and not parsed.tzinfo else parsed
 
 
+FAIR_WINDOW_S = 3600.0
+_served: deque[tuple[float, str | None]] = deque()  # (when, owner) of the runs this worker took lately
+
+
+def reset_fairness() -> None:
+    """Forget which users were served lately (tests)."""
+    _served.clear()
+
+
 def claim_next(db: Store, me: str) -> Record | None:
-    """Atomically take the oldest queued run, or None when the queue is empty."""
-    for row in sorted(db.find(PIPELINE_RUNS, status="queued"), key=lambda r: r["id"]):
+    """Atomically take the next queued run, or None when the queue is empty.
+
+    Fair across users, not first come first served: the oldest queued run of
+    the user with the least work running now or taken by this worker in the
+    last hour.  One user's queue of long scheduled runs never holds up
+    another user's quick check behind all of it; with one user it is plain
+    oldest first."""
+    queued = db.find(PIPELINE_RUNS, status="queued")
+    if not queued:
+        return None
+    now = time.monotonic()
+    while _served and now - _served[0][0] > FAIR_WINDOW_S:
+        _served.popleft()
+    load = Counter(owner for _, owner in _served)
+    load.update(r.get("owner_uid") for r in db.find(PIPELINE_RUNS, status="running"))
+    for row in sorted(queued, key=lambda r: (load[r.get("owner_uid")], r["id"])):
         stamp = now_iso()
         if db.update_if(PIPELINE_RUNS, row["id"], "status", "queued",
                         status="running", worker=me, started_at=stamp, heartbeat_at=stamp):
+            _served.append((now, row.get("owner_uid")))
             return db.get(PIPELINE_RUNS, row["id"])
     return None
 

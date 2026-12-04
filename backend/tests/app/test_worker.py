@@ -19,8 +19,8 @@ def worker_mode(monkeypatch):
     monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "worker")
 
 
-def queue_run(db):
-    project = ProjectService.create_project(db, name="Shop", owner_uid="u1", app_url="https://shop.example")
+def queue_run(db, owner="u1"):
+    project = ProjectService.create_project(db, name="Shop", owner_uid=owner, app_url="https://shop.example")
     return runner.create_run(db, project, trigger="manual", actor="tester")
 
 
@@ -57,6 +57,27 @@ def test_claims_the_oldest_queued_run_once(fresh_store):
     assert claimed["heartbeat_at"]
     assert worker.claim_next(fresh_store, "w2")["id"] == second["id"]
     assert worker.claim_next(fresh_store, "w3") is None
+
+
+def test_users_take_turns_instead_of_waiting_behind_one_users_queue(fresh_store):
+    # Ann queued four scheduled runs; Bob's one quick check comes after them
+    ann = [queue_run(fresh_store, "ann") for _ in range(4)]
+    bob = queue_run(fresh_store, "bob")
+    order = []
+    while (run := worker.claim_next(fresh_store, "w1")) is not None:
+        order.append(run["id"])
+        fresh_store.update(PIPELINE_RUNS, run["id"], status="passed")  # finished before the next claim
+    # Bob's run goes second, not fifth; Ann's still run in the order she queued them
+    assert order == [ann[0]["id"], bob["id"], ann[1]["id"], ann[2]["id"], ann[3]["id"]]
+
+
+def test_a_user_with_a_run_in_progress_waits_behind_others(fresh_store):
+    ann_running = queue_run(fresh_store, "ann")
+    assert worker.claim_next(fresh_store, "w1")["id"] == ann_running["id"]
+    worker.reset_fairness()  # another worker, which never served Ann: it still sees her running run
+    ann_next, cid = queue_run(fresh_store, "ann"), queue_run(fresh_store, "cid")
+    assert worker.claim_next(fresh_store, "w2")["id"] == cid["id"]
+    assert worker.claim_next(fresh_store, "w2")["id"] == ann_next["id"]
 
 
 def test_concurrent_workers_never_take_the_same_run(fresh_store):
