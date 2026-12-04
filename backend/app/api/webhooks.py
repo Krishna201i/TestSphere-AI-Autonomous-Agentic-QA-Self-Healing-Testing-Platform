@@ -97,7 +97,7 @@ async def _start_or_queue(db: Store, project: dict[str, Any], actor: str, sha: s
                           message: str | None) -> dict[str, Any]:
     """Run the pipeline for this pushed commit, or after the run in progress."""
     project_id = project["id"]
-    first_line = (message or "").splitlines()[0][:80] if message else ""
+    first_line = message.splitlines()[0][:80] if message else ""
     detail = f"{(sha or '')[:7]} {first_line}".strip()
     push = {"actor": actor, "detail": detail or None, "commit_sha": sha or None}
 

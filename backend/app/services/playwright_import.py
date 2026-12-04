@@ -305,7 +305,7 @@ def _statement_steps(stmt: str, variables: dict[str, str]) -> list[dict[str, Any
         return [_step(action, target, value, src)]
 
     # page.goto / reload / goBack / waitForTimeout / keyboard.press / locator actions
-    m = re.match(r"^(page|[A-Za-z_]\w*)(\..+)$", s)
+    m = re.match(r"^([A-Za-z_]\w*)(\..+)$", s)
     if not m:
         return None
     calls = _calls(m.group(2))
