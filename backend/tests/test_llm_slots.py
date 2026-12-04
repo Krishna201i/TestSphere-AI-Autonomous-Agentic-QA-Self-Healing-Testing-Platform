@@ -51,9 +51,9 @@ async def test_no_more_than_the_limit_run_at_once(monkeypatch):
 
 async def test_each_provider_has_its_own_limit(monkeypatch):
     monkeypatch.setenv("LLM_CONCURRENCY", "gemini=1,groq=1")
-    async with slots.slot("gemini"):
+    async with asyncio.timeout(1), slots.slot("gemini"):
         assert not slots.free("gemini")
-        async with slots.slot("groq"):  # would hang if the limit were shared
+        async with slots.slot("groq"):  # would wait forever if the limit were shared
             assert not slots.free("groq")
 
 
