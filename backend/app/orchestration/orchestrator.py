@@ -207,7 +207,7 @@ def create_memory_store() -> MemoryStore:
     except StoreUnavailableError as exc:
         # Never let a database outage stop the API from starting; healing
         # memory just isn't persisted until the backend restarts with a DB.
-        logger.error("Healing memory falling back to in-process storage (database unavailable): %s", exc)
+        logger.warning("Healing memory falling back to in-process storage (database unavailable): %s", exc)
         return InMemoryStore()
 
 

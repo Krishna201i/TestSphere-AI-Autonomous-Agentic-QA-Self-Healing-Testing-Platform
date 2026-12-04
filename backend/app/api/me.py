@@ -191,7 +191,7 @@ def _delete_sign_in_account(uid: str) -> bool:
     except Exception as exc:  # noqa: BLE001 - the data is gone either way; report what remains
         if type(exc).__name__ == "UserNotFoundError":
             return True
-        logger.error("Could not delete Firebase user %s: %s", uid, exc)
+        logger.exception("Could not delete Firebase user %s: %s", uid, exc)
         return False
 
 

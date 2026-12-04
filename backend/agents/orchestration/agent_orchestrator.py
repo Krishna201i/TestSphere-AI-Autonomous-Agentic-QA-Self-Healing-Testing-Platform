@@ -239,7 +239,7 @@ class AgentOrchestrator:
             state = self._transition(state, WorkflowStep.EXECUTION_PENDING)
 
         except Exception as exc:  # noqa: BLE001 - LLM/agent step: any failure degrades to the non-LLM path
-            logger.error(
+            logger.exception(
                 "Planning failed: %s: %s", type(exc).__name__, exc,
             )
             state = state.model_copy(

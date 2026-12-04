@@ -396,7 +396,7 @@ class FirestoreStore(Store):
             raise
         except Exception as exc:
             # google-api errors carry ~30 lines of metadata; the first line is the useful part
-            logger.error("Firestore error: %s", (str(exc).splitlines() or [repr(exc)])[0][:300])
+            logger.error("Firestore error: %s", (str(exc).splitlines() or [repr(exc)])[0][:300])  # noqa: TRY400 - re-raised: the caller logs the stack
             raise StoreUnavailableError(describe_firestore_error(exc)) from exc
 
     # Id allocation without transactions.  A transactional counter serializes

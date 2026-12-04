@@ -381,7 +381,7 @@ def delete_owner_artifacts(owner_uid: str) -> int:
     try:
         return get_artifact_store().delete_prefix(f"{safe_part(owner_uid)}/")
     except Exception as exc:  # noqa: BLE001 - reported, never blocks the erasure of records
-        logger.error("Could not delete artifacts of %s: %s", owner_uid, exc)
+        logger.exception("Could not delete artifacts of %s: %s", owner_uid, exc)
         return 0
 
 

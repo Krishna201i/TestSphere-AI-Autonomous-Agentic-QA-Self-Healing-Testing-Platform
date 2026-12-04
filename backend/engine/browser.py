@@ -176,7 +176,7 @@ def install_browser(name: str) -> str | None:
         except (OSError, subprocess.SubprocessError) as exc:
             detail = getattr(exc, "stderr", None) or str(exc)
             _other_installs[name] = f"automatic {name} install failed: {detail.strip()[-400:]}"
-            log.error("%s", _other_installs[name])
+            log.error("%s", _other_installs[name])  # noqa: TRY400 - the installer's stderr is the cause
         return _other_installs[name]
 
 
@@ -199,7 +199,7 @@ def install_chromium() -> str | None:
         except (OSError, subprocess.SubprocessError) as exc:
             detail = getattr(exc, "stderr", None) or str(exc)
             _install_state["error"] = f"automatic Chromium install failed: {detail.strip()[-400:]}"
-            log.error("%s", _install_state["error"])
+            log.error("%s", _install_state["error"])  # noqa: TRY400 - the installer's stderr is the cause
         return _install_state["error"]
 
 

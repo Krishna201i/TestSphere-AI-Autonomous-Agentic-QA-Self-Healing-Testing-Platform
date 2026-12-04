@@ -201,7 +201,7 @@ async def run_test(
             if keep_state is not None and step_results and all(s.status != StepStatus.FAILED for s in step_results):
                 keep_state.append(await page.context.storage_state())
     except Exception as exc:  # noqa: BLE001 - the engine reports failures in its result and never raises
-        log.error("[%s] Browser session error: %s", plan.test_id, exc)
+        log.exception("[%s] Browser session error: %s", plan.test_id, exc)
         step_results.append(
             StepResult(
                 step_id=plan.steps[0].step_id if plan.steps else "step_0",

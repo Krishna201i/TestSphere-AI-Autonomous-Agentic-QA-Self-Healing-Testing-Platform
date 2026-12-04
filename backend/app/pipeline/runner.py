@@ -287,7 +287,7 @@ async def execute_run(run_id: int, orchestrator: Any = None, scanner: Any = None
             logger.info("Pipeline #%s stopped: cancelled", run_id)
             cancelled = True
         except StoreUnavailableError as exc:
-            logger.error("Pipeline #%s stopped: database unavailable: %s", run_id, exc)
+            logger.exception("Pipeline #%s stopped: database unavailable: %s", run_id, exc)
             with contextlib.suppress(StoreUnavailableError, RunCancelled):
                 state.end(f"Database unavailable: {exc}")
         except Exception as exc:  # keep the run's record honest instead of leaving it "running"

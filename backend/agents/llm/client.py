@@ -412,7 +412,7 @@ class LLMClientSession:
                     if isinstance(exc, LLMRateLimitError) and exc.retry_after:
                         await asyncio.sleep(exc.retry_after)
                 else:
-                    logger.error(
+                    logger.error(  # noqa: TRY400 - a provider's rate limit or timeout: its message is the cause
                         "LLMClientSession.generate() — retryable error "
                         "on final attempt %d/%d: %s: %s — giving up",
                         attempt,
@@ -423,7 +423,7 @@ class LLMClientSession:
 
             except Exception as exc:
                 # Unexpected error — wrap in LLMProviderError
-                logger.error(
+                logger.exception(
                     "LLMClientSession.generate() — unexpected error "
                     "on attempt %d/%d: %s: %s",
                     attempt,
