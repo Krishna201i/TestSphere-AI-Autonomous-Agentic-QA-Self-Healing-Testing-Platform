@@ -352,8 +352,9 @@ class URLAnalyzerService:
 
         # DOM Element Extraction, off the event loop: parsing up to 2 MB of a
         # stranger's markup must not hold up every other request meanwhile
-        inputs, buttons, forms, links, link_details, headings, images, page_lang = await asyncio.to_thread(
+        inputs, buttons, forms, links, link_details, heading_tags, images, page_lang = await asyncio.to_thread(
             cls._extract_page, html, domain)
+        headings = [h["text"][:60] for h in heading_tags]
 
         # Audits & Health Scoring
         security_audit = cls._audit_security(normalized_url, headers, certificate_valid)
@@ -437,6 +438,7 @@ class URLAnalyzerService:
                 "buttons": buttons[:MAX_LISTED_CONTROLS],
                 "forms": forms[:8],
                 "headings": headings[:MAX_LISTED_HEADINGS],
+                "heading_tags": heading_tags[:MAX_LISTED_HEADINGS],
                 "links": links[:MAX_LISTED_LINKS],  # raw hrefs; the pipeline turns same-site ones into page tests
                 # Visible links with their text and a selector (coverage tests click them)
                 "link_details": link_details[:MAX_LISTED_LINKS],
@@ -524,7 +526,7 @@ class URLAnalyzerService:
         lang_match = re.search(r"""<html\b[^<>]*\blang=["']?([A-Za-z][\w-]*)""", html, re.IGNORECASE)
         return (cls._extract_inputs(markup), cls._extract_buttons(markup), cls._extract_forms(markup),
                 cls._extract_links(markup, domain), cls._extract_link_details(markup),
-                cls._extract_headings(markup), cls._extract_images(markup),
+                cls._extract_heading_tags(markup), cls._extract_images(markup),
                 lang_match.group(1) if lang_match else None)
 
     @classmethod
@@ -702,15 +704,20 @@ class URLAnalyzerService:
 
     @classmethod
     def _extract_headings(cls, html: str) -> list[str]:
+        return [h["text"][:60] for h in cls._extract_heading_tags(html)]
+
+    @classmethod
+    def _extract_heading_tags(cls, html: str) -> list[dict[str, str]]:
+        """Visible h1-h3 headings as {tag, text}: a check must name the tag the page uses."""
         headings = []
-        for match in re.finditer(r"<h[1-3]([^>]*)>(.*?)</h[1-3]>", html, re.IGNORECASE | re.DOTALL):
-            if _HIDDEN.search(match.group(1)):
+        for match in re.finditer(r"<(h[1-3])([^>]*)>(.*?)</h[1-3]>", html, re.IGNORECASE | re.DOTALL):
+            if _HIDDEN.search(match.group(2)):
                 continue  # the heading of a closed dialog is not on the page a visitor sees
             # A <br> is a space to the reader ("Insights.<br>Healthier"); other tags join
-            text = html_lib.unescape(re.sub(r"<[^>]+>", "", re.sub(r"(?i)<br\s*/?>", " ", match.group(2)))).strip()
+            text = html_lib.unescape(re.sub(r"<[^>]+>", "", re.sub(r"(?i)<br\s*/?>", " ", match.group(3)))).strip()
             clean = re.sub(r"\s+", " ", text)
             if clean:
-                headings.append(clean[:60])
+                headings.append({"tag": match.group(1).lower(), "text": clean[:200]})
         return headings
 
     @classmethod

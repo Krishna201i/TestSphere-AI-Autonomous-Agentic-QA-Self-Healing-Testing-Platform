@@ -101,6 +101,33 @@ def test_each_step_says_how_it_finds_its_element():
     assert steps[0]["action"] == "FILL" and steps[0]["description"]
 
 
+TAGLINE = "Justice. Clarity. Intelligence."
+HEADED = {**ANALYSIS, "elements_inventory": {**ANALYSIS["elements_inventory"], "heading_tags": [
+    {"tag": "h1", "text": "Legally"}, {"tag": "h2", "text": TAGLINE}, {"tag": "h3", "text": "Ask a question"}]}}
+
+
+def test_a_heading_check_names_the_tag_the_page_uses():
+    # The model guessed h1 for the page's h2 tagline: the check could never pass
+    step, = studio.check_steps([{"action": "ASSERT_VISIBLE", "target": f'h1:has-text("{TAGLINE}")'}], HEADED, URL)
+    assert step["target"] == f'h2:has-text("{TAGLINE}")'
+    assert step["status"] == "text" and "<h2>" in step["note"] and "<h1>" in step["note"]
+
+
+def test_a_heading_check_that_matches_or_is_not_on_this_page_is_left_alone():
+    right, later, alias = studio.check_steps([
+        {"action": "ASSERT_VISIBLE", "target": 'h1:has-text("legally")'},              # in the h1
+        {"action": "ASSERT_VISIBLE", "target": 'h1:has-text("Your conversations")'},   # a later page's
+        {"action": "ASSERT_VISIBLE", "target": ':is(h1,h2):has-text("Clarity")'},      # the h2 is allowed
+    ], HEADED, URL)
+    assert right["target"] == 'h1:has-text("legally")' and right["status"] == "text"
+    assert later["target"] == 'h1:has-text("Your conversations")' and later["status"] == "text"
+    assert alias["target"] == ':is(h1,h2):has-text("Clarity")'
+
+
+def test_the_model_is_told_each_headings_tag():
+    assert f"h2 text={TAGLINE}" in studio.element_list(HEADED)
+
+
 def test_steps_that_cannot_run_are_invalid_with_a_reason():
     steps = studio.check_steps([
         {"action": "DELETE_DATABASE", "target": "body"},

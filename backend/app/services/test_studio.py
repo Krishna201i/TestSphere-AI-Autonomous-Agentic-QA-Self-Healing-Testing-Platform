@@ -72,6 +72,9 @@ _NO_TARGET = {"NAVIGATE", "WAIT", "RELOAD", "GO_BACK", "ASSERT_URL", "ASSERT_URL
 _ANY_PAGE = {"body", "main", "h1", "title", "head > title"}
 # Playwright resolves these by visible text when the step runs
 _TEXT_SELECTOR = re.compile(r":has-text\(|:text\(|:text-is\(|:text-matches\(|^text=|^role=|^internal:(?:role|text|label|attr|testid)=", re.IGNORECASE)
+# A heading found by its text: h2:has-text("...") or :is(h1,h2):has-text("...")
+_HEADING_TEXT = re.compile(r'^(?:(h[1-6])|:is\(\s*(h[1-6](?:\s*,\s*h[1-6])*)\s*\)):has-text\("((?:[^"\\]|\\.)*)"\)$',
+                           re.IGNORECASE)
 _ALIASES = {"GOTO": "NAVIGATE", "OPEN": "NAVIGATE", "TYPE": "FILL", "ENTER": "FILL", "TAP": "CLICK",
             "WAIT_FOR": "WAIT", "BACK": "GO_BACK", "ASSERT_TEXT": "ASSERT_CONTAINS_TEXT",
             "ASSERT_NOT_VISIBLE": "ASSERT_HIDDEN", "ELEMENT_VISIBLE": "ASSERT_VISIBLE",
@@ -153,11 +156,36 @@ def check_steps(raw_steps: list[Any], analysis: dict[str, Any], base_url: str) -
         elif target in known:
             step["status"] = "found"
         elif _TEXT_SELECTOR.search(target or ""):
-            step.update(status="text", note="Found by its visible text when the test runs.")
+            fixed = _heading_on_page(target, analysis)
+            if fixed:
+                step["target"], note = fixed
+                step.update(status="text", note=note)
+            else:
+                step.update(status="text", note="Found by its visible text when the test runs.")
         else:
             step.update(status="unverified",
                         note="Not seen on the analyzed page; the test is saved quarantined until you trust it.")
     return out
+
+
+def _heading_on_page(target: str, analysis: dict[str, Any]) -> tuple[str, str] | None:
+    """*target* naming the heading tag the page uses, and why, when it names another one.
+
+    A model reads "a heading" and guesses h1 for the page's h2 tagline; that check can
+    never pass. Text no heading of this page shows is left alone: a later page may."""
+    match = _HEADING_TEXT.match(target)
+    headings = (analysis.get("elements_inventory") or {}).get("heading_tags") or []
+    if not match or not headings:
+        return None
+    named = {t.strip().lower() for t in (match.group(1) or match.group(2)).split(",")}
+    needle = match.group(3).replace('\\"', '"').replace("\\\\", "\\").casefold()
+    shown = sorted({h["tag"] for h in headings if needle in " ".join(str(h.get("text", "")).split()).casefold()})
+    if not shown or named & set(shown):
+        return None
+    tag = shown[0] if len(shown) == 1 else f":is({','.join(shown)})"
+    note = (f"The page shows this text in {' / '.join(f'<{t}>' for t in shown)}, not "
+            f"{' / '.join(f'<{t}>' for t in sorted(named))}: the check now looks there.")
+    return f'{tag}:has-text("{match.group(3)}")', note
 
 
 def _describe(step: dict[str, Any]) -> str:
@@ -225,8 +253,9 @@ def element_list(analysis: dict[str, Any]) -> str:
     for b in (inv.get("buttons") or [])[:MAX_PROMPT_ELEMENTS]:
         if b.get("selector"):
             lines.append(f"button selector={b['selector']}  text={str(b.get('text') or '')[:50]}")
-    for h in (inv.get("headings") or [])[:6]:
-        lines.append(f"heading text={str(h)[:60]}")
+    # With its tag: told only "heading", a model guesses h1 for an h2
+    for h in (inv.get("heading_tags") or [{"tag": "heading", "text": h} for h in inv.get("headings") or []])[:6]:
+        lines.append(f"{h['tag']} text={str(h['text'])[:60]}")
     return "\n".join(lines) or "(no form fields or buttons found)"
 
 

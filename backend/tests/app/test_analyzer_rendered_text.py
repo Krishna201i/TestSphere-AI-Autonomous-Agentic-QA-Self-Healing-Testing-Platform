@@ -27,6 +27,9 @@ async def test_a_client_rendered_page_reports_its_rendered_title_and_headings(mo
     assert result["page_title"] == "Sign in · Patient portal"
     # A <br> is a space; an inline tag joins its text
     assert result["elements_inventory"]["headings"][:2] == ["Smarter Insights. Healthier India.", "CareLink"]
+    # With its tag, so a check can name the right one (the tagline is often an h2)
+    assert result["elements_inventory"]["heading_tags"][:2] == [
+        {"tag": "h1", "text": "Smarter Insights. Healthier India."}, {"tag": "h2", "text": "CareLink"}]
 
 
 def test_headings_read_a_line_break_as_a_space():
