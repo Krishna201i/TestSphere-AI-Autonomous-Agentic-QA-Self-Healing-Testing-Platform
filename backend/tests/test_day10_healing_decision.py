@@ -36,16 +36,11 @@ from agents.healer.healing_decision import (
     ConfidenceThresholds,
     HealingDecisionEngine,
 )
-from agents.healer.healing_result_mapper import (
-    healing_result_to_memory_update,
-    recommendation_to_healing_candidate,
-)
 from agents.healer.healing_schemas import (
     HealingContext,
     HealingRecommendation,
     ScoredCandidate,
 )
-from agents.healer.schemas import HealingCandidate, HealingResult
 from agents.llm.client import LLMClient, LLMClientSession
 from agents.llm.config import LLMConfig
 from agents.llm.schemas import LLMRequest, LLMResponse, LLMUsage
@@ -63,7 +58,6 @@ from agents.schemas.enums import (
     ExecutionStatus,
     FailureType,
     HealingAction,
-    HealingStatus,
 )
 
 # ═══════════════════════════════════════════════════════════════
@@ -1078,110 +1072,6 @@ class TestLLMDisambiguation:
 
 
 # ═══════════════════════════════════════════════════════════════
-# MEMBER 2 INTERFACE TESTS
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestMember2Interface:
-    """Test the mapping between Member 1 and Member 2 contracts."""
-
-    def test_recommendation_to_healing_candidate(self):
-        """HealingRecommendation should map to HealingCandidate."""
-        selected = ScoredCandidate(
-            selector="#sign-in-btn",
-            selector_type="id",
-            source=CandidateSource.CURRENT_DOM,
-            confidence=0.92,
-            evidence=["Same visible text: Login", "Same role: button"],
-        )
-
-        rec = HealingRecommendation(
-            test_id="TC_LOGIN_001",
-            execution_id="exec_001",
-            failed_step=3,
-            original_selector="#login-btn",
-            failure_type=FailureType.SELECTOR_CHANGED,
-            candidates=[
-                selected,
-                ScoredCandidate(
-                    selector="#submit-btn",
-                    source=CandidateSource.CURRENT_DOM,
-                    confidence=0.45,
-                ),
-            ],
-            selected_candidate=selected,
-            confidence=ConfidenceLevel.HIGH,
-            recommended_action=HealingAction.TRY_REPLACEMENT_SELECTOR,
-        )
-
-        hc = recommendation_to_healing_candidate(rec)
-
-        assert isinstance(hc, HealingCandidate)
-        assert hc.test_id == "TC_LOGIN_001"
-        assert hc.failed_step == 3
-        assert hc.healing_attempted is True
-        assert hc.old_selector == "#login-btn"
-        assert hc.new_selector == "#sign-in-btn"
-        assert hc.confidence == 0.92
-        assert hc.requires_validation is True
-        assert hc.status == HealingStatus.PROPOSED
-        assert "#submit-btn" in hc.alternative_selectors
-
-    def test_recommendation_do_not_heal_maps_correctly(self):
-        """DO_NOT_HEAL should set healing_attempted to False."""
-        rec = HealingRecommendation(
-            test_id="TC_001",
-            execution_id="exec_001",
-            failed_step=1,
-            failure_type=FailureType.ASSERTION_FAILURE,
-            confidence=ConfidenceLevel.HIGH,
-            recommended_action=HealingAction.DO_NOT_HEAL,
-        )
-
-        hc = recommendation_to_healing_candidate(rec)
-
-        assert hc.healing_attempted is False
-        assert hc.new_selector == ""
-        assert hc.confidence == 0.0
-
-    def test_healing_result_to_memory_update_success(self):
-        """Successful healing result should map to memory update."""
-        result = HealingResult(
-            test_id="TC_LOGIN_001",
-            failed_step=3,
-            old_selector="#login-btn",
-            new_selector="#sign-in-btn",
-            status=HealingStatus.VALIDATED_SUCCESS,
-            confidence=0.92,
-        )
-
-        update = healing_result_to_memory_update(result)
-
-        assert update["is_success"] is True
-        assert update["old_selector"] == "#login-btn"
-        assert update["new_selector"] == "#sign-in-btn"
-        assert "healing_record" in update
-        assert update["healing_record"]["validation_result"] is True
-        assert update["healing_record"]["confidence"] == 0.92
-
-    def test_healing_result_to_memory_update_failure(self):
-        """Failed healing result should map correctly."""
-        result = HealingResult(
-            test_id="TC_LOGIN_001",
-            failed_step=3,
-            old_selector="#login-btn",
-            new_selector="#wrong-btn",
-            status=HealingStatus.VALIDATED_FAILURE,
-            confidence=0.45,
-        )
-
-        update = healing_result_to_memory_update(result)
-
-        assert update["is_success"] is False
-        assert update["healing_record"]["validation_result"] is False
-
-
-# ═══════════════════════════════════════════════════════════════
 # INTEGRATION TEST
 # ═══════════════════════════════════════════════════════════════
 
@@ -1312,14 +1202,6 @@ class TestEndToEndIntegration:
         # Verify candidates are ranked
         assert len(recommendation.candidates) >= 1
         assert recommendation.candidates[0].selector == "#sign-in-btn"
-
-        # 7. Verify Member 2 interface mapping
-        hc = recommendation_to_healing_candidate(recommendation)
-        assert isinstance(hc, HealingCandidate)
-        assert hc.test_id == "TC_LOGIN_001"
-        assert hc.healing_attempted is True
-        assert hc.new_selector == "#sign-in-btn"
-        assert hc.requires_validation is True
 
     @pytest.mark.asyncio
     async def test_full_pipeline_assertion_failure(self):

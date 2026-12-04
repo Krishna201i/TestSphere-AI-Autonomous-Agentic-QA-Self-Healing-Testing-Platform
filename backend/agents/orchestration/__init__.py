@@ -2,7 +2,6 @@
 
 Components
 ----------
-- AgentController      — Abstract orchestration interface (Day 1)
 - AgentOrchestrator    — Autonomous workflow orchestrator (Day 13)
 - AgentState           — Workflow state object (Day 13)
 - WorkflowStep         — Explicit workflow state machine (Day 13)
@@ -15,7 +14,6 @@ Components
 - RecoveryAction       — Recovery action enum (Day 14)
 """
 
-from agents.orchestration.agent_controller import AgentController
 from agents.orchestration.agent_orchestrator import AgentOrchestrator
 from agents.orchestration.recovery_policy import (
     RecoveryAction,
@@ -36,7 +34,6 @@ from agents.orchestration.workflow_schemas import (
 
 __all__ = [
     # Day 1
-    "AgentController",
     # Day 13 — Orchestrator
     "AgentOrchestrator",
     # Day 13 — Schemas

@@ -50,4 +50,4 @@ class TestImports:
         from agents.memory import HealingMemory  # noqa: F401
 
     def test_import_orchestration(self):
-        from agents.orchestration import AgentController  # noqa: F401
+        from agents.orchestration import AgentOrchestrator  # noqa: F401

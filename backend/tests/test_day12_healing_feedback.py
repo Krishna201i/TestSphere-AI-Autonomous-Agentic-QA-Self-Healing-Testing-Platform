@@ -37,17 +37,13 @@ from agents.healer.healing_feedback import (
     HealingResultFeedback,
     HealingResultFeedbackProcessor,
 )
-from agents.healer.healing_result_mapper import (
-    healing_result_to_memory_update,
-    prepare_healing_result,
-)
 from agents.healer.healing_schemas import (
     HealingContext,
     HealingRecommendation,
     ScoredCandidate,
 )
 from agents.healer.llm_healing_evaluator import LLMHealingEvaluator
-from agents.healer.schemas import HealingCandidate, HealingResult
+from agents.healer.schemas import HealingCandidate
 from agents.memory.healing_evidence import (
     HealingEvidenceRetriever,
 )
@@ -1375,34 +1371,6 @@ class TestEdgeCases:
         assert HealingPatternType.SELECTOR_CHAIN.value == "SELECTOR_CHAIN"
         assert HealingPatternType.RELIABLE_REPLACEMENT.value == "RELIABLE_REPLACEMENT"
         assert HealingPatternType.UNRELIABLE_REPLACEMENT.value == "UNRELIABLE_REPLACEMENT"
-
-    def test_prepare_healing_result_backward_compat(self):
-        """Verify existing prepare_healing_result still works."""
-        result = prepare_healing_result(
-            test_id="TC_001",
-            old_selector="#login-btn",
-            new_selector="#sign-in-btn",
-            validation_success=True,
-            confidence=0.94,
-        )
-        assert result.status == HealingStatus.VALIDATED_SUCCESS
-        assert result.old_selector == "#login-btn"
-        assert result.new_selector == "#sign-in-btn"
-
-    def test_healing_result_to_memory_update_backward_compat(self):
-        """Verify existing healing_result_to_memory_update still works."""
-        result = HealingResult(
-            test_id="TC_001",
-            failed_step=1,
-            old_selector="#login-btn",
-            new_selector="#sign-in-btn",
-            status=HealingStatus.VALIDATED_SUCCESS,
-            confidence=0.94,
-        )
-        update = healing_result_to_memory_update(result)
-        assert update["is_success"] is True
-        assert update["healing_record"]["old_selector"] == "#login-btn"
-        assert update["healing_record"]["validation_result"] is True
 
     def test_healing_feedback_reason_includes_category(self):
         """Feedback reason includes failure category when provided."""

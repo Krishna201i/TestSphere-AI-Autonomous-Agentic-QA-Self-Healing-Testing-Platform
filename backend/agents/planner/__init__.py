@@ -1,10 +1,6 @@
 """TestSphere-AI — Test Planner subpackage."""
 
-# Day 7 — LangChain integration components
-from agents.planner.langchain_adapter import LangChainPlanningAdapter
-from agents.planner.langchain_prompts import TestPlannerPromptTemplate
 from agents.planner.planner import (
-    LangChainTestPlanner,
     LLMTestPlanner,
     TestPlannerAgent,
 )
@@ -44,10 +40,7 @@ __all__ = [
     # Agent classes
     "TestPlannerAgent",
     "LLMTestPlanner",
-    "LangChainTestPlanner",
-    # LangChain integration (Day 7)
-    "LangChainPlanningAdapter",
-    "TestPlannerPromptTemplate",
+    # Structured LLM output
     "StructuredOutputProcessor",
     "StructuredOutputError",
     # Prioritization
