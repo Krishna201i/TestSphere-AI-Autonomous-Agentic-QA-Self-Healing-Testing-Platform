@@ -67,7 +67,7 @@ def test_clone_keeps_the_token_out_of_the_command_and_explains_failures(tmp_path
         calls.append((cmd, kwargs["env"]))
         return subprocess.CompletedProcess(cmd, 128, "", "fatal: Authentication failed for 'https://github.com/a/b/' ghp_secret_token_123")
 
-    monkeypatch.setattr(source.subprocess, "run", fake_run)
+    monkeypatch.setattr(source, "_git", fake_run)
     with pytest.raises(SourceError) as err:
         source.clone("https://github.com/a/b", tmp_path, auth=AUTH)
     cmd, env = calls[0]
@@ -122,7 +122,7 @@ def test_a_checkout_over_the_size_limit_is_deleted_and_refused(tmp_path, monkeyp
         (target / "big.bin").write_bytes(b"x" * 2 * 1_048_576)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(source.subprocess, "run", fake_run)
+    monkeypatch.setattr(source, "_git", fake_run)
     monkeypatch.setattr(source, "MAX_REPO_MB", 1)
     with pytest.raises(source.SourceError, match="2 MB, more than this server's 1 MB limit"):
         source.clone("https://github.com/a/b", tmp_path)

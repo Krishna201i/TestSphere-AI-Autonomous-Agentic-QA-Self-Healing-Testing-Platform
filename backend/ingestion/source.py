@@ -27,6 +27,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -128,8 +129,58 @@ def discard_checkout(path: Path) -> None:
         _remove_tree(path)
 
 
-def _size_mb(path: Path) -> float:
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink()) / 1_048_576
+def _size_bytes(path: Path, stop_above: float = float("inf")) -> int:
+    """Bytes of the files under *path* (links not followed), counting stops once over *stop_above*."""
+    total, folders = 0, [path]
+    while folders and total <= stop_above:
+        try:
+            entries = list(os.scandir(folders.pop()))
+        except OSError:  # vanished or not created yet while git writes
+            continue
+        for entry in entries:
+            with contextlib.suppress(OSError):
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    total += entry.stat(follow_symlinks=False).st_size
+    return total
+
+
+class _TooLarge(Exception):
+    pass
+
+
+WATCH_INTERVAL_S = 1.0
+
+
+def _git(cmd: list[str], *, env: dict[str, str], timeout: float, watch: Path, max_bytes: int,
+         ) -> subprocess.CompletedProcess:
+    """Run *cmd*, killing it once *watch* holds more than *max_bytes* (measured
+    every WATCH_INTERVAL_S while git writes) or after *timeout* seconds.  The
+    disk limit is enforced during the clone, not after it: a huge repository
+    never fills the disk first.  Raises TimeoutExpired or _TooLarge."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, stdout=out, stderr=err, env=env)
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=WATCH_INTERVAL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if time.monotonic() > deadline:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                if _size_bytes(watch, stop_above=max_bytes) > max_bytes:
+                    raise _TooLarge
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out.read().decode("utf-8", "replace"),
+                                           err.read().decode("utf-8", "replace"))
 
 
 def clone(url: str, workspace: Path, allowed_hosts: frozenset[str] = DEFAULT_GIT_HOSTS,
@@ -151,22 +202,26 @@ def clone(url: str, workspace: Path, allowed_hosts: frozenset[str] = DEFAULT_GIT
     cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.longpaths=true", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
            "clone", "--depth", "1", "--single-branch", "--no-tags", url, str(target)]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=CLONE_TIMEOUT_S, env=env)
+        result = _git(cmd, env=env, timeout=CLONE_TIMEOUT_S, watch=target, max_bytes=MAX_REPO_MB * 1_048_576)
     except FileNotFoundError as exc:
         raise SourceError("git is not installed on the server.") from exc
     except subprocess.TimeoutExpired as exc:
         _remove_tree(target)
         raise SourceError(f"Clone timed out after {CLONE_TIMEOUT_S}s.") from exc
+    except _TooLarge as exc:
+        _remove_tree(target)
+        raise SourceError(f"The repository is more than this server's {MAX_REPO_MB} MB limit "
+                          "(INGEST_MAX_REPO_MB): the clone was stopped there.") from exc
     if result.returncode != 0:
         _remove_tree(target)
         detail = (result.stderr.strip().splitlines() or ["unknown error"])[-1]
         if auth:
             detail = detail.replace(auth.token, "…")
         raise SourceError(_clone_error(detail, auth, urlsplit(url).hostname or "the host"))
-    if (size := _size_mb(target)) > MAX_REPO_MB:
+    if (size := _size_bytes(target)) > MAX_REPO_MB * 1_048_576:  # grew in the last moment before git exited
         _remove_tree(target)
-        raise SourceError(f"The repository is {size:.0f} MB, more than this server's {MAX_REPO_MB} MB limit "
-                          "(INGEST_MAX_REPO_MB).")
+        raise SourceError(f"The repository is {size / 1_048_576:.0f} MB, more than this server's {MAX_REPO_MB} MB "
+                          "limit (INGEST_MAX_REPO_MB).")
     return target
 
 

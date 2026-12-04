@@ -124,7 +124,7 @@ def test_clone_runs_shallow_hardened_git(monkeypatch, tmp_path: Path) -> None:
         Path(cmd[-1]).mkdir(parents=True)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("ingestion.source._git", fake_run)
     target = clone("https://github.com/owner/repo", tmp_path)
     cmd, kwargs = calls[0]
     assert target.parent == tmp_path and target.name.startswith("repo-")
@@ -134,13 +134,13 @@ def test_clone_runs_shallow_hardened_git(monkeypatch, tmp_path: Path) -> None:
 
 
 def test_clone_failure_and_timeout(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 128, "", "fatal: repository not found"))
+    monkeypatch.setattr("ingestion.source._git", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 128, "", "fatal: repository not found"))
     with pytest.raises(SourceError, match="repository not found"):
         clone("https://github.com/owner/missing", tmp_path)
 
     def slow(cmd, **kw):
         raise subprocess.TimeoutExpired(cmd, 1)
-    monkeypatch.setattr(subprocess, "run", slow)
+    monkeypatch.setattr("ingestion.source._git", slow)
     with pytest.raises(SourceError, match="timed out"):
         clone("https://github.com/owner/slow", tmp_path)
 
@@ -208,7 +208,7 @@ def test_reingest_replaces_read_only_checkout(monkeypatch, tmp_path: Path) -> No
         os.chmod(obj, stat_mod.S_IREAD)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("ingestion.source._git", fake_run)
     first = clone("https://github.com/owner/repo", tmp_path)
     second = clone("https://github.com/owner/repo", tmp_path)
     assert first == second and second.exists()
@@ -293,3 +293,35 @@ def test_nextjs_rails_laravel_and_go_routes(tmp_path):
         "GET /health", "GET /users/<id>", "ANY /metrics",                               # Go
     } <= routes
     assert not any("_app" in r or "example.com" in r or "/old" in r for r in routes)
+
+
+def test_a_clone_that_grows_past_the_limit_is_stopped_while_it_writes(tmp_path: Path, monkeypatch) -> None:
+    # A real process that writes forever: killed near the limit, never left to fill the disk (M4)
+    import os
+    import sys
+    import time
+
+    from ingestion import source
+
+    monkeypatch.setattr(source, "WATCH_INTERVAL_S", 0.1)
+    watch = tmp_path / "checkout"
+    writer = ("import pathlib, sys, time\np = pathlib.Path(sys.argv[1]); p.mkdir(parents=True, exist_ok=True)\n"
+              "for i in range(100000):\n    (p / f'blob{i}').write_bytes(bytes(200_000)); time.sleep(0.01)\n")
+    started = time.monotonic()
+    with pytest.raises(source._TooLarge):
+        source._git([sys.executable, "-c", writer, str(watch)], env=dict(os.environ), timeout=60,
+                    watch=watch, max_bytes=5_000_000)
+    assert time.monotonic() - started < 20
+    written = source._size_bytes(watch)
+    time.sleep(0.5)
+    assert source._size_bytes(watch) == written  # the writer is dead
+    assert written < 30_000_000
+
+    # Through clone: a clear error, and the partial checkout removed
+    def too_large(cmd, **kw):
+        Path(cmd[-1]).mkdir(parents=True)
+        raise source._TooLarge
+    monkeypatch.setattr(source, "_git", too_large)
+    with pytest.raises(SourceError, match="the clone was stopped there"):
+        clone("https://github.com/owner/huge", tmp_path / "ws")
+    assert not any((tmp_path / "ws").iterdir())
