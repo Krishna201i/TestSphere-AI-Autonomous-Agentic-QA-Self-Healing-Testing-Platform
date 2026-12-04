@@ -21,16 +21,22 @@ goes straight to the next provider instead of hitting the same limit again:
 
 When every provider is benched they are all tried anyway, in order: a bench
 is a guess about when a provider recovers, never a reason to give up.
+
+A provider still silent past its usual latency (its p90, bounded) is *hedged*:
+the next ready provider with a free slot is asked too, the first answer wins
+and the other request is cancelled (not benched).  At most one hedge per call,
+since it spends tokens twice.
 Each answer carries the provider that gave it in ``LLMResponse.provider``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
 
-from agents.llm import deadline
+from agents.llm import deadline, slots, telemetry
 from agents.llm.client import LLMClient
 from agents.llm.config import ChainLink, LLMConfig, chain_links
 from agents.llm.exceptions import (
@@ -51,6 +57,10 @@ RATE_LIMIT_BENCH_S = 60.0
 QUOTA_BENCH_S = 3600.0
 AUTH_BENCH_S = 3600.0
 OUTAGE_BENCH_S = 30.0
+
+HEDGE_DEFAULT_S = 20.0  # before a provider has enough calls for a p90
+HEDGE_MIN_S = 5.0
+HEDGE_MAX_S = 30.0
 
 # provider name -> monotonic time it may be asked again (shared by every client in the process)
 _benched_until: dict[str, float] = {}
@@ -87,6 +97,12 @@ def bench_seconds(exc: LLMError) -> float:
     return 0.0
 
 
+def hedge_delay(name: str) -> float:
+    """Seconds to wait on *name* before asking the next provider too."""
+    p90 = telemetry.p90_ms(name)
+    return HEDGE_DEFAULT_S if p90 is None else min(max(p90 / 1000, HEDGE_MIN_S), HEDGE_MAX_S)
+
+
 class ChainProvider(LLMClient):
     """An ``LLMClient`` that answers with the first provider of the chain that can."""
 
@@ -116,25 +132,65 @@ class ChainProvider(LLMClient):
         ready = [(n, p) for n, p in self._links if benched_for(n) == 0]
         order = ready or self._links  # all benched: try them anyway
         failures: list[tuple[str, LLMError]] = []
-        for name, provider in order:
+        i, hedged = 0, False
+        while i < len(order):
             deadline.check("chain")
-            try:
-                response = await provider.generate(request)
-            except LLMDeadlineError:
-                raise  # the caller's budget ran out, not the provider's fault: no bench, no further links
-            except LLMError as exc:
-                seconds = bench_seconds(exc)
-                if seconds:
-                    bench(name, seconds)
-                level = logging.WARNING if isinstance(exc, LLMAuthenticationError) else logging.INFO
-                logger.log(level, "LLM provider %s failed (%s: %s)%s; trying the next one", name,
-                           type(exc).__name__, str(exc)[:200], f", benched {seconds:.0f}s" if seconds else "")
-                failures.append((name, exc))
-                continue
-            if failures:
-                logger.info("LLM chain: %s answered after %s failed", name, ", ".join(n for n, _ in failures))
-            return response
+            spare = order[i + 1] if not hedged and i + 1 < len(order) else None
+            response, failed, asked = await self._ask(request, order[i], spare)
+            failures += failed
+            if response is not None:
+                if failures:
+                    logger.info("LLM chain: %s answered after %s failed", response.provider,
+                                ", ".join(n for n, _ in failures))
+                return response
+            hedged = hedged or asked == 2
+            i += asked
         raise self._all_failed(failures)
+
+    async def _ask(self, request: LLMRequest, link, spare) -> tuple[LLMResponse | None, list, int]:
+        """Ask *link*, and *spare* too if *link* is still silent past its usual latency.
+
+        Returns the first answer (or None), the failures in chain order and how many
+        links were asked.  No request outlives this call: the rest are cancelled and awaited.
+        """
+        names = {asyncio.create_task(link[1].generate(request)): link[0]}
+        failed: dict[str, LLMError] = {}
+        try:
+            done, pending = await asyncio.wait(set(names), timeout=hedge_delay(link[0]) if spare else None)
+            if not done and benched_for(spare[0]) == 0 and slots.free(spare[0]):
+                deadline.check("chain")
+                pending.add(hedge := asyncio.create_task(spare[1].generate(request)))
+                names[hedge] = spare[0]
+            while True:
+                for task in done:
+                    exc = task.exception()
+                    if exc is None:
+                        return task.result(), self._in_order(names, failed), len(names)
+                    if isinstance(exc, LLMDeadlineError) or not isinstance(exc, LLMError):
+                        raise exc  # the caller's budget ran out (or a bug): no bench, no further links
+                    self._note_failure(names[task], exc)
+                    failed[names[task]] = exc
+                if not pending:
+                    return None, self._in_order(names, failed), len(names)
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in names:
+                task.cancel()
+            # return_exceptions absorbs only the children's cancellation, never this task's own
+            await asyncio.gather(*names, return_exceptions=True)
+
+    @staticmethod
+    def _in_order(names: dict, failed: dict[str, LLMError]) -> list[tuple[str, LLMError]]:
+        return [(name, failed[name]) for name in names.values() if name in failed]
+
+    @staticmethod
+    def _note_failure(name: str, exc: LLMError) -> None:
+        seconds = bench_seconds(exc)
+        if seconds:
+            bench(name, seconds)
+        level = logging.WARNING if isinstance(exc, LLMAuthenticationError) else logging.INFO
+        logger.log(level, "LLM provider %s failed (%s: %s)%s; trying the next one", name,
+                   type(exc).__name__, str(exc)[:200], f", benched {seconds:.0f}s" if seconds else "")
 
     @staticmethod
     def _all_failed(failures: list[tuple[str, LLMError]]) -> LLMError:
