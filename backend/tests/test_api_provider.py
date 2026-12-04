@@ -16,6 +16,7 @@ from agents.llm.client import LLMClientSession
 from agents.llm.config import LLMConfig
 from agents.llm.exceptions import (
     LLMAuthenticationError,
+    LLMConfigurationError,
     LLMConnectionError,
     LLMProviderError,
     LLMRateLimitError,
@@ -186,7 +187,9 @@ class TestErrorTranslation:
             (500, LLMProviderError),
             (503, LLMProviderError),
             (400, LLMRequestValidationError),
-            (404, LLMRequestValidationError),
+            (422, LLMRequestValidationError),
+            (404, LLMConfigurationError),  # a misspelled or retired model
+            (410, LLMConfigurationError),
         ],
     )
     @pytest.mark.asyncio
@@ -198,7 +201,7 @@ class TestErrorTranslation:
     @pytest.mark.asyncio
     async def test_gemini_list_error_body_keeps_its_message(self):
         body = [{"error": {"code": 404, "message": "This model is no longer available"}}]
-        with pytest.raises(LLMRequestValidationError, match="HTTP 404: This model is no longer available"):
+        with pytest.raises(LLMConfigurationError, match="HTTP 404: This model is no longer available"):
             await _provider(_json_handler(status=404, body=body)).generate(LLMRequest(prompt="hi"))
 
     @pytest.mark.asyncio
