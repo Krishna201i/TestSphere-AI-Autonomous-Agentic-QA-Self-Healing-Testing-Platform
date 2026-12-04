@@ -33,7 +33,6 @@ It is never logged or included in exception messages.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import re
@@ -47,7 +46,6 @@ from agents.llm.config import LLMConfig
 from agents.llm.exceptions import (
     LLMAuthenticationError,
     LLMConnectionError,
-    LLMError,
     LLMProviderError,
     LLMRateLimitError,
     LLMRequestValidationError,
@@ -245,15 +243,13 @@ class APIProvider(LLMClient):
             See the module docstring for the mapping.
         """
         start = time.monotonic()
-        outcome, result = "ok", None
+        outcome, result = "", None  # empty = not recorded (a cancelled hedge is not a failure)
         try:
             result = await self._generate(request)
+            outcome = "ok"
             return result
-        except LLMError as exc:
+        except Exception as exc:  # LLMError or anything unexpected: never counted as a success
             outcome = type(exc).__name__
-            raise
-        except asyncio.CancelledError:
-            outcome = ""  # a cancelled hedge is not a failure: not recorded
             raise
         finally:
             if outcome:

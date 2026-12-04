@@ -80,6 +80,16 @@ def test_a_cancelled_call_is_not_recorded():
     assert telemetry.stats() == {}
 
 
+def test_an_unexpected_error_is_not_recorded_as_ok(caplog):
+    def boom(request):
+        raise RuntimeError("bug")
+
+    with caplog.at_level(logging.INFO, logger="testsphere.llm"), pytest.raises(RuntimeError):
+        _call(_provider(boom))
+    assert "outcome=RuntimeError" in caplog.text and "outcome=ok" not in caplog.text
+    assert telemetry.p90_ms("groq") is None
+
+
 def test_stats_give_success_rate_and_latency_percentiles():
     for ms in range(1, 21):
         telemetry.record(CallRecord("groq", "m", ms * 100, 0, 0, 0, "stop", "ok"))
