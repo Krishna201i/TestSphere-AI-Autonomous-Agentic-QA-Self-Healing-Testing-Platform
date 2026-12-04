@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, FileCode2, GitBranch, Play, Plus, Trash2, Upload } from 'lucide-react';
 import { useWorkspace } from '../state/Workspace';
 import {
-  draftStudioTest, exportPlaywright, getStudioTests, importPlaywright, importPlaywrightRepo, planAndExecute, saveStudioTest,
+  deleteStudioTest, draftStudioTest, exportPlaywright, getStudioTests, importPlaywright, importPlaywrightRepo, runStudioTest, saveStudioTest,
   suggestStudioFlows, updateStudioTest, verifyStudioSteps,
 } from '../services/api';
 import { plural, timeAgo } from '../lib/derive';
@@ -181,10 +181,21 @@ export default function TestStudio({ onNavigate }) {
   });
 
   const onRun = (t) => act(`run-${t.id}`, async () => {
-    const res = await planAndExecute({ test_case_id: t.id });
-    setRuns((prev) => ({ ...prev, [t.id]: res }));
+    const run = await runStudioTest(project.id, t.id);
+    setRuns((prev) => ({ ...prev, [t.id]: run }));
     loadSaved();
   });
+  const openRun = (id) => onNavigate('runs', { tab: String(id) });
+
+  const onDelete = (t) => {
+    if (!window.confirm(`Delete ${t.name}? Its past results stay in Runs.`)) return;
+    act(`delete-${t.id}`, async () => {
+      await deleteStudioTest(project.id, t.id);
+      if (draft?.editingId === t.id) setDraft(null);
+      loadSaved();
+      refresh?.();
+    });
+  };
 
   const onEdit = (t) => {
     // The stored test opens its page first; the editor shows the steps after that
@@ -376,7 +387,7 @@ export default function TestStudio({ onNavigate }) {
               <tbody>
                 {saved.map((t) => {
                   const run = runs[t.id];
-                  const last = run ? { status: run.status } : t.last_result;
+                  const runId = run?.id ?? t.last_run_id;
                   return (
                     <tr key={t.id}>
                       <td>
@@ -391,18 +402,24 @@ export default function TestStudio({ onNavigate }) {
                       </td>
                       <td className="num">{t.steps.length}</td>
                       <td>
-                        {last?.status ? <span className={`status ${last.status}`}>{last.status}</span> : <span className="muted small">Not run</span>}
-                        {run?.error_message && <div className="hint">{run.error_message}</div>}
+                        {run ? <span className={`status run-${run.status}`}>{run.status}</span>
+                          : t.last_result?.status ? <span className={`status ${t.last_result.status}`}>{t.last_result.status}</span>
+                            : <span className="muted small">Not run</span>}
                         {!run && t.last_result?.finished_at && <div className="hint">{timeAgo(t.last_result.finished_at)}</div>}
+                        {runId && <button type="button" className="link-btn small" onClick={() => openRun(runId)}>Run #{runId} →</button>}
                       </td>
                       <td>
                         <div className="row">
                           <button type="button" className="btn btn-sm btn-primary" disabled={busy === `run-${t.id}`} onClick={() => onRun(t)}>
-                            <Play size={14} /> {busy === `run-${t.id}` ? 'Running…' : 'Run'}
+                            <Play size={14} /> {busy === `run-${t.id}` ? 'Starting…' : 'Run'}
                           </button>
                           <button type="button" className="btn btn-sm" onClick={() => onEdit(t)}>Edit</button>
                           <button type="button" className="btn btn-sm" aria-label={`Export ${t.name} as Playwright`} onClick={() => onExport(t)}>
                             <Download size={14} /> .spec.ts
+                          </button>
+                          <button type="button" className="btn btn-sm" aria-label={`Delete ${t.name}`} disabled={busy === `delete-${t.id}`}
+                            onClick={() => onDelete(t)}>
+                            <Trash2 size={14} /> Delete
                           </button>
                         </div>
                       </td>

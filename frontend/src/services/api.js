@@ -131,6 +131,12 @@ export const saveStudioTest = (projectId, payload) =>
   request(`/api/projects/${projectId}/studio/tests`, { method: 'POST', body: payload });
 export const updateStudioTest = (projectId, testId, payload) =>
   request(`/api/projects/${projectId}/studio/tests/${testId}`, { method: 'PUT', body: payload });
+/** A new pipeline run of just this saved test (in Runs, with its report, steps and trace). */
+export const runStudioTest = (projectId, testId) =>
+  request(`/api/projects/${projectId}/studio/tests/${testId}/run`, { method: 'POST', body: {} });
+/** Its past results stay in Runs. */
+export const deleteStudioTest = (projectId, testId) =>
+  request(`/api/projects/${projectId}/studio/tests/${testId}`, { method: 'DELETE' });
 /** Test Studio, codebase-aware: flows worth testing, and Playwright tests imported as text (never run). */
 export const suggestStudioFlows = (projectId) => request(`/api/projects/${projectId}/studio/suggest`, { method: 'POST', body: {} });
 export const importPlaywright = (projectId, text, filename) =>

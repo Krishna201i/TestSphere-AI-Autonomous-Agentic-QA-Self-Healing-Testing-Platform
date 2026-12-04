@@ -8,7 +8,8 @@ const api = vi.hoisted(() => ({
   getStudioTests: vi.fn(async () => []),
   saveStudioTest: vi.fn(async () => ({ id: 9 })),
   updateStudioTest: vi.fn(async () => ({ id: 9 })),
-  planAndExecute: vi.fn(),
+  runStudioTest: vi.fn(),
+  deleteStudioTest: vi.fn(async () => null),
   exportPlaywright: vi.fn(),
   suggestStudioFlows: vi.fn(),
   importPlaywright: vi.fn(),
@@ -99,19 +100,51 @@ describe('Test Studio', () => {
     expect(screen.getByRole('button', { name: 'Save test' }).disabled).toBe(true);
   });
 
-  it('runs a saved test and shows its result', async () => {
-    api.getStudioTests.mockResolvedValue([{ id: 7, name: 'Sign in', version: 2, quarantined: true, instruction: 'log in',
-      steps: [step('NAVIGATE', null, SHOP.app_url, 'page'), ...DRAFT.steps], last_result: null }]);
-    api.planAndExecute.mockResolvedValue({ status: 'HEALED', error_message: 'Self-healed #login -> #sign-in' });
-    render(<TestStudio onNavigate={vi.fn()} />);
+  const SAVED = { id: 7, name: 'Sign in', version: 2, quarantined: true, instruction: 'log in',
+    steps: [step('NAVIGATE', null, SHOP.app_url, 'page'), ...DRAFT.steps], last_result: null, last_run_id: null };
+
+  it('runs a saved test as a new run and links to it', async () => {
+    api.getStudioTests.mockResolvedValue([SAVED]);
+    api.runStudioTest.mockResolvedValue({ id: 31, status: 'queued' });
+    const onNavigate = vi.fn();
+    render(<TestStudio onNavigate={onNavigate} />);
     const row = (await screen.findByText('Sign in')).closest('tr');
     expect(within(row).getByText('Quarantined')).toBeTruthy();
     expect(within(row).getByText('Not run')).toBeTruthy();
 
-    fireEvent.click(within(row).getByRole('button', { name: /run/i }));
-    expect(await within(row).findByText('HEALED')).toBeTruthy();
-    expect(api.planAndExecute).toHaveBeenCalledWith({ test_case_id: 7 });
-    expect(within(row).getByText('Self-healed #login -> #sign-in')).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: /^run$/i }));
+    expect(await within(row).findByText('queued')).toBeTruthy();
+    expect(api.runStudioTest).toHaveBeenCalledWith(SHOP.id, 7);
+    fireEvent.click(within(row).getByRole('button', { name: /run #31/i }));
+    expect(onNavigate).toHaveBeenCalledWith('runs', { tab: '31' });
+  });
+
+  it('links a saved test to its last run', async () => {
+    api.getStudioTests.mockResolvedValue([{ ...SAVED, last_run_id: 12,
+      last_result: { execution_id: 4, status: 'FAILED', finished_at: null } }]);
+    const onNavigate = vi.fn();
+    render(<TestStudio onNavigate={onNavigate} />);
+    const row = (await screen.findByText('Sign in')).closest('tr');
+    expect(within(row).getByText('FAILED')).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: /run #12/i }));
+    expect(onNavigate).toHaveBeenCalledWith('runs', { tab: '12' });
+  });
+
+  it('deletes a saved test only after asking', async () => {
+    api.getStudioTests.mockResolvedValueOnce([SAVED]).mockResolvedValue([]);
+    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<TestStudio onNavigate={vi.fn()} />);
+    const row = (await screen.findByText('Sign in')).closest('tr');
+    const del = within(row).getByRole('button', { name: 'Delete Sign in' });
+
+    fireEvent.click(del);
+    expect(ask).toHaveBeenLastCalledWith('Delete Sign in? Its past results stay in Runs.');
+    expect(api.deleteStudioTest).not.toHaveBeenCalled();
+
+    fireEvent.click(del);
+    await waitFor(() => expect(api.deleteStudioTest).toHaveBeenCalledWith(SHOP.id, 7));
+    expect(await screen.findByText('No Test Studio tests in this project yet.')).toBeTruthy();
+    ask.mockRestore();
   });
 
   it('opens a saved test for editing without its first "open the page" step', async () => {
