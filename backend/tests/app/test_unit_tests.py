@@ -2,10 +2,14 @@
 (throwaway, locked-down Docker containers; the test phase has no network)."""
 
 import asyncio
+import io
 import json
 import os
 import shutil
 import subprocess
+import sys
+import tarfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -158,8 +162,10 @@ class FakeDocker:
     def __init__(self, **codes):
         self.calls, self.codes = [], codes
 
-    def __call__(self, args, timeout=60):
+    def __call__(self, args, timeout=60, stdin=None):
         self.calls.append(args)
+        if stdin is not None:
+            self.stdin = stdin.read()
         key = args[0]
         if key == "run":
             key = "test" if "none" in args else "install" if "sh" in args else "probe"
@@ -233,6 +239,89 @@ def test_a_sandbox_that_cannot_start_raises_and_still_cleans_up(sandbox_on, tmp_
     with pytest.raises(u.SandboxError, match="could not copy"):
         u.run_in_sandbox(tmp_path, plan, docker)
     assert docker.calls[-1][:3] == ["volume", "rm", "-f"]
+
+
+# ── the sandbox gate: the only holder of the Docker socket (H3) ─────────
+
+
+def test_every_command_the_sandbox_makes_passes_the_gate(sandbox_on, tmp_path):
+    plan = u.plan_for(write(tmp_path, {"test_a.py": "", "pkg/mod.py": "x = 1"}))
+    docker = FakeDocker(inspect=1, probe=1)
+    assert u.unavailable_reason(docker) is None
+    u.run_in_sandbox(tmp_path, plan, docker)
+    timed_out = FakeDocker(test=subprocess.TimeoutExpired("docker", 1))
+    u.run_in_sandbox(tmp_path, plan, timed_out)
+    for args in docker.calls + timed_out.calls:
+        assert u.refusal(args) is None, args
+    # The repository arrives as a tar stream under src/, not as a path on this machine
+    names = tarfile.open(fileobj=io.BytesIO(docker.stdin)).getnames()
+    assert {"src/test_a.py", "src/pkg/mod.py"} <= set(names)
+
+
+def test_the_gate_refuses_anything_else(sandbox_on, tmp_path):
+    plan = u.plan_for(write(tmp_path, {"test_a.py": ""}))
+    docker = FakeDocker()
+    u.run_in_sandbox(tmp_path, plan, docker)
+    install = docker.run_of("install")
+    image_at = install.index(plan.image)
+    hostile = [
+        [*install[:1], "--privileged", *install[1:]],
+        [*install[:image_at], "-v", "/:/host", *install[image_at:]],
+        [*install[:image_at], "--pid", "host", *install[image_at:]],
+        [a if a != settings.SANDBOX_NETWORK else "host" for a in install],
+        [a if a != plan.image else "ubuntu:24.04" for a in install],
+        ["run", "--rm", "-v", "/var/run/docker.sock:/var/run/docker.sock", "docker:cli", "sh"],
+        ["exec", "testsphere-backend", "sh"],
+        ["rm", "-f", "aws-ec2-backend-1"],
+        ["cp", "/etc/shadow", "ts-sb-0123456789-copy:/work"],
+        ["volume", "rm", "-f", "aws-ec2_testsphere-data"],
+    ]
+    for args in hostile:
+        assert u.refusal(args), args
+    assert all(image in u.PLAN_IMAGES for image in (
+        u.plan_for(write(tmp_path / k, files)).image for k, files in (
+            ("py", {"test_a.py": ""}), ("go", {"go.mod": "module x", "a_test.go": ""}),
+            ("js", {"package.json": '{"scripts": {"test": "jest"}}'}))))
+
+
+# Stands in for the docker CLI inside the gate: a real process that reads its stdin
+_FAKE_DOCKER = """
+import json, sys, time
+if sys.argv[1:3] == ["start", "-a"]:
+    time.sleep(30)
+print(json.dumps({"args": sys.argv[1:], "stdin": len(sys.stdin.buffer.read())}))
+"""
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """The gate on a local port, running a fake docker."""
+    from app import sandbox_gate
+
+    monkeypatch.setattr(sandbox_gate, "DOCKER", [sys.executable, "-c", _FAKE_DOCKER])
+    server = sandbox_gate.ThreadingHTTPServer(("127.0.0.1", 0), sandbox_gate.GateHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(settings, "SANDBOX_GATE_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    yield
+    server.shutdown()
+
+
+def test_the_worker_runs_docker_through_the_gate(sandbox_on, gate):
+    done = u._docker(["volume", "create", "--label", "testsphere.sandbox=1", "ts-sb-0123456789"])
+    assert done.returncode == 0 and json.loads(done.stdout)["args"][:2] == ["volume", "create"]
+    # The repository streams through to docker's stdin
+    copied = u._docker(["cp", "-", "ts-sb-0123456789-copy:/work"], stdin=io.BytesIO(b"x" * 3_000_000))
+    assert copied.returncode == 0 and json.loads(copied.stdout)["stdin"] == 3_000_000
+
+    refused = u._docker(["run", "--rm", "--privileged", "alpine:3.20", "sh"])
+    assert refused.returncode == 126 and "refused" in refused.stderr and refused.stdout == ""
+    with pytest.raises(subprocess.TimeoutExpired):  # and the gate kills what outlasts it
+        u._docker(["start", "-a", "ts-sb-0123456789-copy"], timeout=2)
+
+
+def test_an_unreachable_gate_is_an_unavailable_sandbox(sandbox_on, monkeypatch):
+    monkeypatch.setattr(settings, "SANDBOX_GATE_URL", "http://127.0.0.1:9")
+    assert "Docker did not answer" in u.unavailable_reason()
 
 
 # ── for real (Docker needed): TESTSPHERE_SANDBOX_IT=1 ───────────────────

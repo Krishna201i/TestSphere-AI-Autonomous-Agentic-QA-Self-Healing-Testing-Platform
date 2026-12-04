@@ -119,6 +119,18 @@ jobs:
           TEST_POSTGRES_URL: postgresql://postgres:ci@127.0.0.1:5432/shop
         run: python -m pytest -q tests/app/test_store.py tests/app/test_dbsource.py
 
+      # Real containers, the production way: the firewall the instance applies,
+      # and the worker's docker commands going through the sandbox gate
+      - name: Sandbox, for real, through the gate
+        env:
+          SANDBOX_ENABLED: "true"
+        run: |
+          sudo bash ../deploy/aws-ec2/sandbox-firewall.sh
+          python -m app.sandbox_gate > "$RUNNER_TEMP/gate.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8100/health && break; sleep 1; done
+          TESTSPHERE_SANDBOX_IT=1 SANDBOX_GATE_URL=http://127.0.0.1:8100 \
+            python -m pytest -q tests/app/test_unit_tests.py -k real || { cat "$RUNNER_TEMP/gate.log"; exit 1; }
+
   # The published numbers are a promise, checked on every change: a job of
   # their own, in parallel with the tests instead of after them
   gates:

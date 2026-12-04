@@ -13,7 +13,8 @@ internet ─▶ caddy :443 ─▶ frontend :8080 ─┬─ dashboard files (ngin
 | `caddy` | `caddy` | HTTPS on 80/443 with an automatic Let's Encrypt certificate for `$DOMAIN`; the only published ports |
 | `frontend` | `testsphere-frontend` ([`frontend/Dockerfile`](../../frontend/Dockerfile)) | The dashboard on nginx; proxies `/api` to the backend |
 | `backend` | `testsphere` ([`backend/Dockerfile`](../../backend/Dockerfile)) | The API (port 8000, reachable only from the frontend) |
-| `worker` | `testsphere` (same as `backend`) | Pipeline runs (`PIPELINE_EXECUTION=worker`) and the scheduler, so an API restart never interrupts a scan; starts the sandbox for repository tests |
+| `worker` | `testsphere` (same as `backend`) | Pipeline runs (`PIPELINE_EXECUTION=worker`) and the scheduler, so an API restart never interrupts a scan; starts the sandbox for repository tests through `sandbox-gate` |
+| `sandbox-gate` | `testsphere` (same as `backend`) | The only holder of the Docker socket: runs the sandbox's docker commands for the worker, and nothing else ([`app/sandbox_gate.py`](../../backend/app/sandbox_gate.py)) |
 
 Firestore is the shared database (worker mode requires it). The backend and worker run with
 `ENGINE_MAX_BROWSERS=1`, sized for a 2 GB instance; raise it on a larger one.
@@ -40,8 +41,8 @@ To add a secret, add its name to `KEYS` in `store-secrets.py`, run it, then reru
 
 Each run reports the repository's own unit tests (stage *Repository tests*). For a GitHub repository it reads
 the results of its CI on the run's commit, waiting up to `UNIT_TESTS_CI_WAIT` seconds; nothing runs here. When
-there are no CI results, the **worker** runs the tests in a sandbox: throwaway Docker containers started through
-the host's Docker socket (mounted into the worker only). Dependencies install on the `testsphere-sandbox`
+there are no CI results, the **worker** runs the tests in a sandbox: throwaway Docker containers on the host's
+Docker, started through `sandbox-gate`. Dependencies install on the `testsphere-sandbox`
 network (bridge `ts-sandbox0`); the tests run with no network. Each container is capped (`SANDBOX_MEMORY`,
 `SANDBOX_CPUS`, 512 processes), runs as nobody with every capability dropped and a read-only root filesystem,
 and gets none of the server's settings or secrets.
@@ -56,12 +57,22 @@ systemctl daemon-reload && systemctl enable --now testsphere-sandbox-firewall
 iptables -S DOCKER-USER | grep ts-sandbox0   # 5 rules: metadata, VPC and private ranges dropped
 ```
 
-It also drops what the sandbox sends to private ranges (the VPC, other containers) and to this host. The worker's
-access to the Docker socket is the cost of this feature: it can control Docker on the host (the repository code
-itself only ever runs in the sandbox containers). To turn the sandbox off, add `SANDBOX_ENABLED=false` to this
-folder's `.env` and run `docker compose up -d`; CI results are still read. The worker joins the host's `docker`
-group, whose id `cd/pull-deploy.sh` writes to `.env` as `DOCKER_GID` (set it by hand when updating without CD:
-`getent group docker | cut -d: -f3`).
+It also drops what the sandbox sends to private ranges (the VPC, other containers) and to this host.
+
+**The Docker socket is root on the host, so the worker never holds it.** The worker drives Chromium on sites users
+name; a browser exploit there must not become the host. Only `sandbox-gate` mounts the socket, and it:
+- runs only the docker commands the sandbox makes, each rebuilt from its variable parts and compared whole
+  (`unit_tests.refusal`): `--privileged`, a host mount, `--network host` or another image is a different command,
+  refused and logged;
+- has no secrets (no `env_file`), no browser, a read-only root filesystem, every capability dropped, 128 MB;
+- is reachable only on the internal `sandbox-gate` network it shares with the worker (no way out).
+
+A compromised worker can at most start another locked-down sandbox. The repository reaches the sandbox as a tar
+stream (`docker cp -`), never as a path on the gate. CI runs the real sandbox through the real gate on every push.
+
+To turn the sandbox off, add `SANDBOX_ENABLED=false` to this folder's `.env` and run `docker compose up -d`; CI
+results are still read. The gate joins the host's `docker` group, whose id `cd/pull-deploy.sh` writes to `.env` as
+`DOCKER_GID` (set it by hand when updating without CD: `getent group docker | cut -d: -f3`).
 
 A 2 GB instance runs the sandbox (768 MB by default) or a browser test at a time, not both comfortably; on a
 larger instance raise `SANDBOX_MEMORY`. The first sandbox run of each kind pulls its image
@@ -177,7 +188,7 @@ ghcr.io images; delete those lines to build both on the instance again.
 ## Checking
 
 ```sh
-docker compose ps                       # all four Up; backend, worker and frontend (healthy)
+docker compose ps                       # all five Up; backend, worker, sandbox-gate and frontend (healthy)
 docker compose logs --tail 50 backend worker frontend
 curl -s https://$DOMAIN/api/health      # {"status":"ok",...,"database":"ok","queued":0,"worker":"ok"}
 ```

@@ -28,12 +28,14 @@ import logging
 import re
 import shutil
 import subprocess
+import tarfile
+import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from app.config import settings
 
@@ -48,6 +50,8 @@ _OURS = re.compile(r"^testsphere\b", re.I)
 NO_CI_GRACE_S = 60
 
 HELPER_IMAGE = "alpine:3.20"
+# The images plan_for picks: the only ones the sandbox gate will run
+PLAN_IMAGES = frozenset({"node:22-slim", "golang:1.23", "python:3.12-slim"})
 METADATA_HOST = "169.254.169.254"
 OUTPUT_TAIL = 8000
 NOBODY = "65534:65534"
@@ -177,9 +181,85 @@ def _own(path: Path, root: Path) -> bool:
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
-def _docker(args: list[str], timeout: float | None = 60) -> subprocess.CompletedProcess:
+def _docker(args: list[str], timeout: float | None = 60, stdin: IO[bytes] | None = None) -> subprocess.CompletedProcess:
+    if settings.SANDBOX_GATE_URL:
+        return _through_gate(args, timeout, stdin)
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace", stdin=stdin)
+
+
+def _through_gate(args: list[str], timeout: float | None, stdin: IO[bytes] | None) -> subprocess.CompletedProcess:
+    """Run a docker command through the sandbox gate, with the same results
+    (and the same TimeoutExpired / OSError) as running it here."""
+    import httpx
+
+    wait = timeout or settings.SANDBOX_TIMEOUT + 120
+    try:
+        res = httpx.post(f"{settings.SANDBOX_GATE_URL}/docker", content=stdin if stdin is not None else b"",
+                         headers={"X-Docker-Args": json.dumps(args), "X-Timeout": str(wait),
+                                  "Content-Type": "application/octet-stream"},
+                         timeout=httpx.Timeout(wait + 30, connect=10))
+    except httpx.TransportError as exc:
+        raise OSError(f"the sandbox gate did not answer: {exc}") from exc
+    if res.status_code == 504:
+        raise subprocess.TimeoutExpired(["docker", *args], wait)
+    body = res.json()
+    if res.status_code != 200:
+        return subprocess.CompletedProcess(args, 126, "", f"the sandbox gate refused it: {body.get('error')}")
+    return subprocess.CompletedProcess(args, body["returncode"], body["stdout"], body["stderr"])
+
+
+_NAME = re.compile(r"ts-sb-[0-9a-f]{10}")
+
+
+def refusal(args: list[str]) -> str | None:
+    """Why the sandbox gate refuses to run ``docker *args*``, or None.
+
+    Only the commands this module makes pass, each rebuilt from its few
+    variable parts (a ts-sb-… name, an image plan_for picks) and compared
+    whole: a flag added (--privileged, -v /:/host, --network host, --pid
+    host) is a different command.  The script a plan container runs is
+    free: that is the repository's code, contained by the flags."""
+    net = settings.SANDBOX_NETWORK
+    fixed = [
+        ["info", "--format", "{{.ServerVersion}}"],
+        ["network", "inspect", net],
+        ["network", "create", "--driver", "bridge", "--label", "testsphere.sandbox=1",
+         "-o", "com.docker.network.bridge.name=ts-sandbox0", net],
+        ["run", "--rm", "--network", net, HELPER_IMAGE, "nc", "-z", "-w", "3", METADATA_HOST, "80"],
+    ]
+    if args in fixed:
+        return None
+    tag = next((m.group(0) for a in args if (m := _NAME.match(a))), "")
+    if not tag:
+        return "not a sandbox command"
+    helper = f"{tag}-copy"
+    exact = [
+        ["volume", "create", "--label", "testsphere.sandbox=1", tag],
+        ["create", "--name", helper, "-v", f"{tag}:/work", HELPER_IMAGE, "sh", "-c", _PREPARE],
+        ["cp", "-", f"{helper}:/work"],
+        ["start", "-a", helper],
+        ["rm", "-f", helper],
+        ["rm", "-f", f"{tag}-install", f"{tag}-test"],
+        ["volume", "rm", "-f", tag],
+    ]
+    if args in exact:
+        return None
+    for step, network in (("install", net), ("test", "none")):
+        head = [*_limits(f"{tag}-{step}", network), "-v", f"{tag}:/work", "-w", "/work/src"]
+        if args[:len(head)] == head and len(args) == len(head) + 4 \
+                and args[len(head)] in PLAN_IMAGES and args[len(head) + 1:len(head) + 3] == ["sh", "-c"]:
+            return None
+    return "not a command the sandbox makes"
+
+
+def _tar_of(root: Path) -> IO[bytes]:
+    """The checkout at *root* as a tar stream with everything under src/ (spooled to disk)."""
+    out = tempfile.TemporaryFile()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        tar.add(root, arcname="src")  # symlinks stay links: resolved inside the container, never here
+    out.seek(0)
+    return out
 
 
 def unavailable_reason(docker: Runner = _docker) -> str | None:
@@ -187,7 +267,7 @@ def unavailable_reason(docker: Runner = _docker) -> str | None:
     network exists and cannot reach the metadata service)."""
     if not settings.SANDBOX_ENABLED:
         return "the sandbox is off (SANDBOX_ENABLED)"
-    if docker is _docker and shutil.which("docker") is None:
+    if docker is _docker and not settings.SANDBOX_GATE_URL and shutil.which("docker") is None:
         return "Docker is not available to this server process"
     try:
         if docker(["info", "--format", "{{.ServerVersion}}"], timeout=20).returncode != 0:
@@ -248,6 +328,9 @@ def counts(output: str) -> dict[str, int]:
     return out
 
 
+_PREPARE = "mkdir -p /work/.ts/home && chown -R 65534:65534 /work"
+
+
 def run_in_sandbox(root: Path, plan: Plan, docker: Runner = _docker) -> dict[str, Any]:
     """Install and run *plan* for the checkout at *root* in throwaway containers.
     Raises ``SandboxError`` when the sandbox itself fails; a failing install or
@@ -257,11 +340,12 @@ def run_in_sandbox(root: Path, plan: Plan, docker: Runner = _docker) -> dict[str
     try:
         if docker(["volume", "create", "--label", "testsphere.sandbox=1", volume], timeout=30).returncode != 0:
             raise SandboxError("could not create the sandbox volume")
-        made = docker(["create", "--name", helper, "-v", f"{volume}:/work", HELPER_IMAGE, "sh", "-c",
-                       "mkdir -p /work/.ts/home && chown -R 65534:65534 /work"], timeout=120)
+        made = docker(["create", "--name", helper, "-v", f"{volume}:/work", HELPER_IMAGE, "sh", "-c", _PREPARE],
+                      timeout=120)
         if made.returncode != 0:
             raise SandboxError(f"could not prepare the sandbox: {made.stderr.strip()[:200]}")
-        copied = docker(["cp", f"{root}{'/' if not str(root).endswith('/') else ''}.", f"{helper}:/work/src"], timeout=300)
+        with _tar_of(root) as archive:
+            copied = docker(["cp", "-", f"{helper}:/work"], timeout=300, stdin=archive)
         if copied.returncode != 0:
             raise SandboxError(f"could not copy the repository into the sandbox: {copied.stderr.strip()[:200]}")
         if docker(["start", "-a", helper], timeout=120).returncode != 0:

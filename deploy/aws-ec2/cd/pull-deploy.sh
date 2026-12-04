@@ -42,7 +42,7 @@ set_env() {  # set_env BACKEND_IMAGE FRONTEND_IMAGE COMMIT: what compose runs, k
   [ -n "$2" ] && printf 'TESTSPHERE_FRONTEND_IMAGE=%s\n' "$2" >> "$DIR/.env"
   return 0
 }
-docker_gid() {  # the host's docker group, so the worker may use the Docker socket (the sandbox)
+docker_gid() {  # the host's docker group, so sandbox-gate may use the Docker socket
   local gid; gid=$(getent group docker | cut -d: -f3)
   [ -n "$gid" ] || return 0
   sed -i '/^DOCKER_GID=/d' "$DIR/.env"

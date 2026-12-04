@@ -1,8 +1,14 @@
-# TestSphere on one EC2 instance, four containers from two images:
-#   caddy     HTTPS on 80/443 (Let's Encrypt for $DOMAIN) -> frontend
-#   frontend  dashboard (nginx), proxies /api to backend      [testsphere-frontend image]
-#   backend   FastAPI API                                     [testsphere image]
-#   worker    pipeline runs and the scheduler                 [testsphere image]
+# TestSphere on one EC2 instance, five containers from two images:
+#   caddy         HTTPS on 80/443 (Let's Encrypt for $DOMAIN) -> frontend
+#   frontend      dashboard (nginx), proxies /api to backend     [testsphere-frontend image]
+#   backend       FastAPI API                                    [testsphere image]
+#   worker        pipeline runs and the scheduler                [testsphere image]
+#   sandbox-gate  the only holder of the Docker socket           [testsphere image]
+#
+# Memory (t3.small, 2 GB): each container is capped, and when memory runs
+# out the kernel kills the worker's browser first (oom_score_adj), never
+# Caddy or the dashboard: a heavy page costs one run, not the site.  The
+# worker's interrupted run is marked as such when it restarts.
 #
 #   cd /opt/testsphere/app/deploy/aws-ec2 && ./fetch-env.sh \
 #     && GIT_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
@@ -62,22 +68,26 @@ services:
     <<: *backend
     # Port 8000 is reachable only by the frontend container, never published
     expose: ["8000"]
+    mem_limit: 700m   # the API also renders client-side pages in Chromium for analysis
+    oom_score_adj: 200
 
   worker:
     <<: *backend
     command: ["python", "-m", "app.worker"]
     # The sandbox for a repository's own tests (when its CI has no results):
-    # the worker starts throwaway containers through the host's Docker.  This
-    # socket gives the worker control of Docker, so only the worker gets it;
-    # the repository code runs in the sandbox containers, never here.  It
-    # refuses to run until sandbox-firewall.sh blocks the metadata service.
+    # throwaway containers on the host's Docker.  The worker drives Chromium on
+    # sites users name, so it never holds the Docker socket (that is root on
+    # the host): it sends each docker command to sandbox-gate, which runs only
+    # the commands the sandbox makes.  It refuses to run until
+    # sandbox-firewall.sh blocks the metadata service.
     environment:
       <<: *backend-env
       SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
-    volumes:
-      - testsphere-data:/app/backend/data
-      - /var/run/docker.sock:/var/run/docker.sock
-    group_add: ["${DOCKER_GID:-999}"]   # the host's docker group (pull-deploy.sh records it in .env)
+      SANDBOX_GATE_URL: http://sandbox-gate:8100
+    networks: [default, sandbox-gate]
+    mem_limit: 1100m
+    cpus: "1.5"
+    oom_score_adj: 500   # the first to go when memory runs out
     healthcheck:
       # The image's check probes the API's HTTP port, which the worker has none
       # of; this one fails when the worker loop stops (no database read)
@@ -85,7 +95,38 @@ services:
       interval: 60s
       timeout: 15s
       start_period: 60s
-    depends_on: [backend]
+    depends_on: [backend, sandbox-gate]
+
+  sandbox-gate:
+    # No secrets (no env_file), no browser, no internet: a network shared
+    # with the worker only.  It holds the socket and checks every command.
+    build:
+      context: ../../backend
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-}
+    image: ${TESTSPHERE_IMAGE:-testsphere-backend:latest}
+    command: ["python", "-m", "app.sandbox_gate"]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      APP_ENV: production
+      LOG_FORMAT: json
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add: ["${DOCKER_GID:-999}"]   # the host's docker group (pull-deploy.sh records it in .env)
+    networks: [sandbox-gate]
+    expose: ["8100"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]   # command output only: a repository streams through, never stored
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=8)"]
+      interval: 60s
+      timeout: 10s
+      start_period: 20s
 
   frontend:
     build: ../../frontend
@@ -97,6 +138,8 @@ services:
     environment:
       BACKEND_HOST: backend:8000
     expose: ["8080"]
+    mem_limit: 64m
+    oom_score_adj: -200
     depends_on: [backend]
 
   caddy:
@@ -104,6 +147,8 @@ services:
     restart: unless-stopped
     logging: *logging
     ports: ["80:80", "443:443"]
+    mem_limit: 128m
+    oom_score_adj: -200
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN, e.g. 54-153-148-247.sslip.io}
       # Where HTTPS traffic goes (read by the Caddyfile). Changing it recreates
@@ -114,6 +159,12 @@ services:
       - caddy-data:/data
       - caddy-config:/config
     depends_on: [frontend]
+
+networks:
+  default:
+  # Worker <-> gate only, and no way out (internal): the gate pulls nothing itself
+  sandbox-gate:
+    internal: true
 
 volumes:
   testsphere-data:

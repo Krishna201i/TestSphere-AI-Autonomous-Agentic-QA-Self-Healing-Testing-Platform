@@ -295,6 +295,12 @@ class Settings(BaseSettings):
     SANDBOX_CPUS: str = Field(default_factory=lambda: os.getenv("SANDBOX_CPUS", "1"))
     # Seconds for installing dependencies, and again for running the tests
     SANDBOX_TIMEOUT: int = Field(default_factory=lambda: max(30, int(os.getenv("SANDBOX_TIMEOUT", "600"))))
+    # The sandbox gate (python -m app.sandbox_gate): the only process with the
+    # Docker socket.  Set, the worker sends it each docker command instead of
+    # holding the socket itself, and it runs only the commands the sandbox makes.
+    SANDBOX_GATE_URL: str = Field(default_factory=lambda: os.getenv("SANDBOX_GATE_URL", "").rstrip("/"))
+    # The largest repository (as a tar stream) the gate accepts
+    SANDBOX_MAX_UPLOAD: int = Field(default_factory=lambda: int(os.getenv("SANDBOX_MAX_UPLOAD", str(1 << 30))))
 
     # Whether tests and page analysis may target private/internal addresses
     # (localhost, 10.x, 169.254.x ...). Off on hosted servers (SSRF), on in local development.
