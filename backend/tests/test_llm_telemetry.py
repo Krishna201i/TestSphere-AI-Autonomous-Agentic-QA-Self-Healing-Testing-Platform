@@ -51,6 +51,15 @@ def test_every_call_is_logged_with_its_tokens(caplog):
         assert part in lines[0]
 
 
+def test_a_successful_call_writes_one_line(caplog):
+    provider = _provider(lambda r: httpx.Response(200, json=_body()))
+    with caplog.at_level(logging.INFO):
+        caplog.clear()
+        _call(provider)
+    names = [r.name for r in caplog.records]
+    assert [n for n in names if not n.startswith("httpx")] == ["testsphere.llm"], names
+
+
 def test_a_failed_call_is_logged_with_its_error_name(caplog):
     provider = _provider(lambda r: httpx.Response(429, json={"error": {"message": "slow down"}}))
     with caplog.at_level(logging.INFO, logger="testsphere.llm"), pytest.raises(LLMRateLimitError):

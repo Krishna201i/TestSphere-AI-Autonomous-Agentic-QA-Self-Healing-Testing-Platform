@@ -286,7 +286,6 @@ class APIProvider(LLMClient):
                         result.finish_reason if result else "error", outcome, size))
 
     async def _generate(self, request: LLMRequest, left: float | None) -> LLMResponse:
-        start_time = time.monotonic()
         headers = {"Content-Type": "application/json"}
         if self._config.api_key:  # local servers usually need none
             headers["Authorization"] = f"Bearer {self._config.api_key}"
@@ -337,14 +336,4 @@ class APIProvider(LLMClient):
                 provider=self._label,
             ) from exc
 
-        result = self._parse_response(body)
-
-        logger.info(  # nosemgrep: python-logger-credential-disclosure - token *counts*, no secrets
-            "APIProvider response (%s) — duration=%.2fs, tokens=%d+%d, finish=%s",
-            self._label,
-            time.monotonic() - start_time,
-            result.usage.prompt_tokens,
-            result.usage.completion_tokens,
-            result.finish_reason,
-        )
-        return result
+        return self._parse_response(body)
