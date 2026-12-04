@@ -41,7 +41,7 @@ import time
 
 import httpx
 
-from agents.llm import deadline, telemetry
+from agents.llm import deadline, slots, telemetry
 from agents.llm.client import LLMClient
 from agents.llm.config import REASONING_ALLOWANCE, LLMConfig
 from agents.llm.exceptions import (
@@ -256,22 +256,25 @@ class APIProvider(LLMClient):
         LLMResponseError
             See the module docstring for the mapping.
         """
-        start = time.monotonic()
-        outcome, result = "", None  # empty = not recorded (a cancelled hedge is not a failure)
-        try:
-            result = await self._generate(request)
-            outcome = "ok"
-            return result
-        except Exception as exc:  # LLMError or anything unexpected: never counted as a success
-            outcome = type(exc).__name__
-            raise
-        finally:
-            if outcome:
-                usage = result.usage if result else LLMUsage()
-                telemetry.record(telemetry.CallRecord(
-                    self._label, self._config.model, round((time.monotonic() - start) * 1000),
-                    usage.prompt_tokens, usage.reasoning_tokens, usage.completion_tokens,
-                    result.finish_reason if result else "error", outcome))
+        # One slot covers the whole call (re-posts included); queueing for it is not the provider's
+        # latency, and a wait that times out never reached the provider, so it is not recorded.
+        async with slots.slot(self._label):
+            start = time.monotonic()
+            outcome, result = "", None  # empty = not recorded (a cancelled hedge is not a failure)
+            try:
+                result = await self._generate(request)
+                outcome = "ok"
+                return result
+            except Exception as exc:  # LLMError or anything unexpected: never counted as a success
+                outcome = type(exc).__name__
+                raise
+            finally:
+                if outcome:
+                    usage = result.usage if result else LLMUsage()
+                    telemetry.record(telemetry.CallRecord(
+                        self._label, self._config.model, round((time.monotonic() - start) * 1000),
+                        usage.prompt_tokens, usage.reasoning_tokens, usage.completion_tokens,
+                        result.finish_reason if result else "error", outcome))
 
     async def _generate(self, request: LLMRequest) -> LLMResponse:
         start_time = time.monotonic()
