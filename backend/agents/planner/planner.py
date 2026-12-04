@@ -427,6 +427,7 @@ class LLMTestPlanner(TestPlannerAgent):
             prompt=user_prompt,
             system_instruction=system_prompt,
             response_format="json",
+            reasoning="low",
         )
 
         try:

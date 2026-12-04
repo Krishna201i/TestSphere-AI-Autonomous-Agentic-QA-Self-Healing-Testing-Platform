@@ -198,6 +198,7 @@ def test_draft_with_a_model(client, project, monkeypatch):
     request = llm.requests[0]
     assert "log in as demo / secret" in request.prompt and "#login" in request.prompt
     assert "UNTRUSTED" in request.system_instruction
+    assert request.reasoning == "low"
 
 
 def test_a_failing_model_falls_back_and_says_why(client, project, monkeypatch):

@@ -213,7 +213,8 @@ async def propose(root: Path, plan: Any, failing: dict[str, Any], *, client: Any
     note = "the model proposed no change"
     for attempt in range(1, MAX_ATTEMPTS + 1):
         request = LLMRequest(prompt=build_prompt(failing.get("output") or "", root, files, previous),
-                             system_instruction=_SYSTEM, response_format="json")
+                             system_instruction=_SYSTEM, response_format="json",
+                             reasoning="medium")
         try:
             raw = await asyncio.wait_for(client.generate_json(request), timeout=settings.AI_FIX_TIMEOUT)
             proposal = Proposal.model_validate(raw)

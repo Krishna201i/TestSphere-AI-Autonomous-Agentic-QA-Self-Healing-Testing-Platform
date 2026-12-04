@@ -35,10 +35,15 @@ class ChainLink:
     api_key: str = ""
     # Extra chat-completions fields this provider understands (e.g. NVIDIA's chat_template_kwargs)
     extra_body: tuple[tuple[str, object], ...] = ()
+    # Name of the field that sets how much the model thinks (None: the model has no such setting)
+    reasoning_param: str | None = None
 
     def __repr__(self) -> str:
         return f"ChainLink(name={self.name!r}, model={self.model!r}, key={'****' if self.api_key else '<not set>'})"
 
+
+# Thinking tokens count against max_tokens: room added on top of the answer (Vertex AI's reasoning_effort mapping)
+REASONING_ALLOWANCE = {"low": 1024, "medium": 8192, "high": 24576}
 
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Largest context window first (the providers' own figures): Gemini 3.8 Flash 1,048,576 tokens, Nemotron 3
@@ -70,10 +75,12 @@ def chain_link(name: str) -> ChainLink:
                          (("chat_template_kwargs", {"enable_thinking": thinking}),))
     if name == "groq":
         return ChainLink(name, _env("GROQ_BASE_URL", default="https://api.groq.com/openai/v1"),
-                         _env("GROQ_MODEL", default="openai/gpt-oss-120b"), _env("GROQ_API_KEY"))
+                         _env("GROQ_MODEL", default="openai/gpt-oss-120b"), _env("GROQ_API_KEY"),
+                         reasoning_param="reasoning_effort")
     if name == "gemini":
         return ChainLink(name, _env("GEMINI_BASE_URL", default="https://generativelanguage.googleapis.com/v1beta/openai"),
-                         _env("GEMINI_MODEL", default="gemini-3.8-flash"), _env("GEMINI_API_KEY"))
+                         _env("GEMINI_MODEL", default="gemini-3.8-flash"), _env("GEMINI_API_KEY"),
+                         reasoning_param="reasoning_effort")
     raise LLMConfigurationError(
         f"Unknown provider '{name}' in LLM_CHAIN (use nvidia-gemma, nvidia-nemotron, groq, gemini).",
         provider="config",
@@ -108,6 +115,8 @@ class LLMConfig:
     base_url: str | None = None
     timeout: int = 60
     max_retries: int = 2
+    # For api/local: the field that sets how much the model thinks (e.g. "reasoning_effort"); unset sends none
+    reasoning_param: str | None = None
 
     @classmethod
     def from_env(cls, dotenv_path: str | None = None) -> LLMConfig:
@@ -144,6 +153,7 @@ class LLMConfig:
             base_url=base_url,
             timeout=timeout,
             max_retries=max_retries,
+            reasoning_param=os.getenv("LLM_REASONING_PARAM") or None,
         )
 
     @property

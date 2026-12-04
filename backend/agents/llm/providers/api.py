@@ -42,7 +42,7 @@ import httpx
 
 from agents.llm import telemetry
 from agents.llm.client import LLMClient
-from agents.llm.config import LLMConfig
+from agents.llm.config import REASONING_ALLOWANCE, LLMConfig
 from agents.llm.exceptions import (
     LLMAuthenticationError,
     LLMConnectionError,
@@ -90,6 +90,7 @@ class APIProvider(LLMClient):
         transport: httpx.AsyncBaseTransport | None = None,
         label: str | None = None,
         extra_body: dict | None = None,
+        reasoning_param: str | None = None,
     ) -> None:
         super().__init__(config)
         default = DEFAULT_LOCAL_BASE_URL if config.provider == "local" else DEFAULT_BASE_URL
@@ -98,6 +99,7 @@ class APIProvider(LLMClient):
         # Name in errors and responses (a fallback chain's provider, e.g. "nvidia-gemma")
         self._label = label or config.provider
         self._extra_body = dict(extra_body or {})
+        self._reasoning_param = reasoning_param
 
         logger.info(
             "APIProvider initialized — provider=%s, model=%s, base_url=%s",
@@ -127,6 +129,10 @@ class APIProvider(LLMClient):
         }
         if request.response_format == "json":
             payload["response_format"] = {"type": "json_object"}
+        if request.reasoning and self._reasoning_param:
+            # Thinking tokens count against max_tokens: leave room for them on top of the answer
+            payload[self._reasoning_param] = request.reasoning
+            payload["max_tokens"] += REASONING_ALLOWANCE[request.reasoning]
         payload.update(self._extra_body)
         return payload
 
@@ -201,6 +207,12 @@ class APIProvider(LLMClient):
             return False
         detail = self._error_detail(response).lower()
         return any(word in detail for word in ("response_format", "json_object", "json mode", "guided"))
+
+    def _reasoning_refused(self, response: httpx.Response, payload: dict) -> bool:
+        """A 400 that blames the reasoning setting on a request that carried it."""
+        if response.status_code != 400 or not self._reasoning_param or self._reasoning_param not in payload:
+            return False
+        return "reasoning" in self._error_detail(response).lower()
 
     # ── Response parsing ──────────────────────────────────────
 
@@ -277,6 +289,11 @@ class APIProvider(LLMClient):
                     # Some models reject JSON mode; the prompt asks for JSON and the parser extracts it
                     logger.info("%s refused JSON mode; asking again without it", self._label)
                     payload.pop("response_format")
+                    response = await http.post("/chat/completions", json=payload, headers=headers)
+                if self._reasoning_refused(response, payload):
+                    logger.info("%s refused the reasoning setting; asking again without it", self._label)
+                    payload.pop(self._reasoning_param)
+                    payload["max_tokens"] = request.max_tokens or self._config.max_tokens
                     response = await http.post("/chat/completions", json=payload, headers=headers)
         except httpx.TimeoutException as exc:
             raise LLMTimeoutError(

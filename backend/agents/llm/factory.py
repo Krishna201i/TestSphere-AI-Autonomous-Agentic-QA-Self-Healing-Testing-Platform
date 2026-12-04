@@ -69,7 +69,7 @@ def get_llm_provider(config: LLMConfig | None = None) -> LLMClient:
         from agents.llm.providers.api import APIProvider
 
         logger.info("Creating APIProvider (provider=%s, model=%s)", provider, config.model)
-        return APIProvider(config)
+        return APIProvider(config, reasoning_param=config.reasoning_param)
 
     if provider == "chain":
         # Gemini -> NVIDIA Nemotron -> NVIDIA Gemma -> Groq (LLM_CHAIN), failing over on limits and outages

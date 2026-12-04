@@ -8,6 +8,8 @@ LLM abstraction layer, regardless of the underlying provider.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 # Supported response format identifiers
@@ -44,6 +46,11 @@ class LLMRequest(BaseModel):
             "Expected response format: 'text' for free-form text, "
             "'json' when structured JSON output is expected."
         ),
+    )
+
+    reasoning: Literal["low", "medium", "high"] | None = Field(
+        default=None,
+        description="How much the model should think (None = the model's default, nothing sent).",
     )
 
     @field_validator("prompt")

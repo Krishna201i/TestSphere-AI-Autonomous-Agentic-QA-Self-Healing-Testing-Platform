@@ -115,6 +115,7 @@ class LLMHealingEvaluator:
                 ),
                 response_format="json",
                 temperature=0.1,
+                reasoning="low",
             )
 
             # Step 1-3: Generate via LLMClientSession

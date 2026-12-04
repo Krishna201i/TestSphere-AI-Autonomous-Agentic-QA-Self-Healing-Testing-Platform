@@ -141,7 +141,7 @@ async def model_flows(blueprint: dict[str, Any] | None, analysis: dict[str, Any]
     from agents.llm.untrusted import UNTRUSTED_RULE
 
     request = LLMRequest(prompt=build_prompt(blueprint, analysis), system_instruction=f"{SYSTEM}\n{UNTRUSTED_RULE}",
-                         temperature=0.2, max_tokens=1500)
+                         temperature=0.2, max_tokens=1500, reasoning="low")
     flows = clean_flows(await asyncio.wait_for(llm.generate_json(request), timeout=timeout))
     if not flows:
         raise ValueError("the model suggested no flows")

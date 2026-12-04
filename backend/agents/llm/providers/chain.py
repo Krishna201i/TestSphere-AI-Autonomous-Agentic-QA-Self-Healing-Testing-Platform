@@ -100,7 +100,8 @@ class ChainProvider(LLMClient):
                 LLMConfig(provider="api", api_key=link.api_key, model=link.model, base_url=link.base_url,
                           temperature=config.temperature, max_tokens=config.max_tokens, timeout=config.timeout,
                           max_retries=0),
-                transport=transport, label=link.name, extra_body=dict(link.extra_body)))
+                transport=transport, label=link.name, extra_body=dict(link.extra_body),
+                reasoning_param=link.reasoning_param))
             for link in links
         ]
         logger.info("LLM fallback chain: %s", " -> ".join(f"{link.name} ({link.model})" for link in links))

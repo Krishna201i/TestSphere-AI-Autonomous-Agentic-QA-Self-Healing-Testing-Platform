@@ -743,6 +743,7 @@ class FailureAnalyzerAgent:
                 ),
                 response_format="json",
                 temperature=0.1,
+                reasoning="low",
             )
 
             response_data = await self._llm_client.generate_json(request)

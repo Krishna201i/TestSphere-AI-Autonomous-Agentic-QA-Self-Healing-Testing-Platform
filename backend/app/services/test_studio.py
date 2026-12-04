@@ -354,7 +354,8 @@ async def draft_with_model(instruction: str, analysis: dict[str, Any], llm: Any,
 
     async def ask(part: str, position: tuple[int, int], earlier: str) -> list[Answer]:
         request = LLMRequest(prompt=build_prompt(part, analysis, part=position, earlier=earlier),
-                             system_instruction=f"{SYSTEM}\n{UNTRUSTED_RULE}", temperature=0.1, max_tokens=1800)
+                             system_instruction=f"{SYSTEM}\n{UNTRUSTED_RULE}", temperature=0.1, max_tokens=1800,
+                             reasoning="low")
         try:
             return [parse_answer(await asyncio.wait_for(llm.generate_json(request),
                                                         timeout=max(deadline - loop.time(), 0)))]

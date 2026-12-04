@@ -157,7 +157,7 @@ class GoalExplorer:
         prompt = (f"Goal: {goal}\nValues you may type: {values}\n\nActions so far:\n{history}\n\n"
                   f"Current page:\n{fence('page', view.describe())}\n\nYour next action (JSON):")
         request = LLMRequest(prompt=prompt, system_instruction=SYSTEM, temperature=0.1, max_tokens=400,
-                             response_format="json")
+                             response_format="json", reasoning="low")
         return await asyncio.wait_for(self.llm.generate_json(request), timeout=self.step_timeout)
 
     async def _act(self, page: Any, start_url: str, goal: str, allowed: set[str], view: PageView,
