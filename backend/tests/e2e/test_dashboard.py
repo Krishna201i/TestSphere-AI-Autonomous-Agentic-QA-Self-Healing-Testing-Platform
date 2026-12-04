@@ -116,12 +116,12 @@ def test_privacy_notice_is_reachable_before_sign_in(server, browser):
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
-    def sign_in_required(route):  # pretend this server uses Firebase sign-in
+    def sign_in_required(route):  # pretend this server uses Supabase sign-in
         route.fulfill(json={
             "service": "TestSphere", "api_version": 3,
             "privacy": {"contact": "dpo@example.org", "ai_processing": "cloud", "error_reporting": False},
-            "auth": {"required": True, "provider": "firebase",
-                     "firebase": {"apiKey": "AIzaTEST", "authDomain": "demo.firebaseapp.com", "projectId": "demo"}},
+            "auth": {"required": True, "provider": "supabase",
+                     "supabase": {"url": "https://demo.supabase.co", "publishableKey": "sb_publishable_test"}},
         })
 
     page.route("**/api/system", sign_in_required)
@@ -132,12 +132,13 @@ def test_privacy_notice_is_reachable_before_sign_in(server, browser):
     page.get_by_role("button", name="Back to sign in").click()
     page.get_by_role("button", name="Continue with Google").wait_for()
     assert page.get_by_role("button", name="Continue with GitHub").count() == 1
-    assert page.get_by_role("button", name="Try it as a guest").count() == 1
+    # Sign-in methods this deployment does not offer are not shown
+    for gone in ("Continue with Microsoft", "Try it as a guest", "Use a phone number instead"):
+        assert page.get_by_role("button", name=gone).count() == 0, gone
     if SHOTS:
         page.screenshot(path=str(SHOTS / "sign-in.png"))
-    page.get_by_role("button", name="Use a phone number instead").click()
-    page.get_by_label("Phone number").wait_for()
-    assert page.get_by_role("button", name="Send code").count() == 1
+    page.get_by_role("button", name="Forgot password?").click()
+    page.get_by_role("button", name="Send reset link").wait_for()
     page.get_by_role("button", name="Back to sign in").click()
     page.get_by_role("button", name="Continue with Google").wait_for()
     assert errors == []

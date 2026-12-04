@@ -7,11 +7,11 @@ from app.database.session import set_store
 from app.database.store import MemoryStore, StoreUnavailableError
 from app.main import app
 
-REASON = "Firestore is not enabled for this Firebase project. Open Firebase console → Firestore Database → Create database."
+REASON = "The database has no TestSphere tables yet. Apply backend/app/database/schema.sql (Supabase → SQL editor), then retry."
 
 
 class BrokenStore(MemoryStore):
-    """A store whose backend is down: every operation fails like Firestore would."""
+    """A store whose backend is down: every operation fails like an unreachable database would."""
 
     def _fail(self, *_a, **_kw):
         raise StoreUnavailableError(REASON)
@@ -34,7 +34,7 @@ def test_health_reports_degraded_database() -> None:
     finally:
         health._db_state["checked_at"] = 0.0  # don't leak the cached failure into other tests
     assert body["status"] == "degraded" and body["database"] == "error"
-    assert "Create database" in body["database_error"]
+    assert "schema.sql" in body["database_error"]
 
 
 def test_health_ok_with_working_store() -> None:
@@ -60,9 +60,9 @@ def test_store_creation_failure_is_503(monkeypatch) -> None:
     from app.database import session
 
     def fail_create(*_a, **_kw):
-        raise StoreUnavailableError("No Firebase credentials.")
+        raise StoreUnavailableError("DATABASE_URL is empty.")
 
     set_store(None)
     monkeypatch.setattr(session, "create_store", fail_create)
     resp = TestClient(app, raise_server_exceptions=False).get("/api/applications")
-    assert resp.status_code == 503 and "No Firebase credentials" in resp.json()["detail"]
+    assert resp.status_code == 503 and "DATABASE_URL is empty" in resp.json()["detail"]

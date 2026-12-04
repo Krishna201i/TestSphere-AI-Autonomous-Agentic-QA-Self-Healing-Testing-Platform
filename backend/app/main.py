@@ -94,7 +94,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from app.pipeline.scheduler import scheduler_loop
 
         scheduler_task = asyncio.create_task(scheduler_loop())
-    logger.info("Sign-in %s.", "required (Firebase Auth)" if settings.AUTH_REQUIRED else "OFF: single local user")
+    logger.info("Sign-in %s.", "required (Supabase Auth)" if settings.AUTH_REQUIRED else "OFF: single local user")
     try:
         yield
     finally:  # an unclean exit too: never leave the scheduler task pending

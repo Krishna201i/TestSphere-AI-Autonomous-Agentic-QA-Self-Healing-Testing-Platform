@@ -34,8 +34,8 @@ from engine.schemas import (
 )
 from engine.schemas import TestResult as EngineTestResult
 
-TOKENS = {"token-alice": {"uid": "alice", "email": "a@example.com", "firebase": {"sign_in_provider": "password"}},
-          "token-bob": {"uid": "bob", "email": "b@example.com", "firebase": {"sign_in_provider": "password"}}}
+TOKENS = {"token-alice": {"sub": "alice", "email": "a@example.com", "app_metadata": {"provider": "email"}},
+          "token-bob": {"sub": "bob", "email": "b@example.com", "app_metadata": {"provider": "email"}}}
 
 
 def engine_result(tmp_path, *, with_files=True):
@@ -239,74 +239,131 @@ def test_step_descriptions_read_like_sentences_and_hide_typed_values():
     assert describe_step(written) == "Click the Add to cart button"
 
 
-# ── S3 store (botocore Stubber: each call is checked against the S3 API) ──
+# ── Supabase Storage (a fake of the Storage and RPC endpoints the store calls) ──
+
+
+class FakeSupabase:
+    """Objects in memory, served the way Supabase Storage and the Data API answer."""
+
+    def __init__(self, bucket="testsphere-artifacts"):
+        import httpx
+
+        self.bucket = bucket
+        self.objects: dict[str, tuple[bytes, str, str]] = {}  # name -> (data, content type, updated_at)
+        self.requests: list[tuple[str, str]] = []
+        self.transport = httpx.MockTransport(self.handle)
+
+    def handle(self, request):
+        import json as _json
+        from datetime import UTC, datetime
+        from urllib.parse import unquote
+
+        import httpx
+
+        assert request.headers["apikey"] == "sb_secret_test"
+        assert request.headers["authorization"] == "Bearer sb_secret_test"
+        path = unquote(request.url.path)
+        self.requests.append((request.method, path))
+        upload = f"/storage/v1/object/{self.bucket}/"
+        download = f"/storage/v1/object/authenticated/{self.bucket}/"
+        if request.method == "POST" and path.startswith(upload):
+            assert request.headers["x-upsert"] == "true"
+            self.objects[path[len(upload):]] = (request.content, request.headers["content-type"],
+                                                datetime.now(UTC).isoformat())
+            return httpx.Response(200, json={"Key": path})
+        if request.method == "GET" and path.startswith(download):
+            found = self.objects.get(path[len(download):])
+            if not found:
+                return httpx.Response(400, json={"statusCode": "404", "error": "not_found", "message": "Object not found"})
+            return httpx.Response(200, content=found[0], headers={"content-type": found[1]})
+        if request.method == "POST" and path == "/rest/v1/rpc/testsphere_artifact_names":
+            body = _json.loads(request.content)
+            assert body["p_bucket"] == self.bucket
+            first, last = (int(n) for n in request.headers["range"].split("-"))
+            names = sorted(n for n, (_, _, at) in self.objects.items()
+                           if n.startswith(body["p_prefix"]) and (not body.get("p_older_than") or at < body["p_older_than"]))
+            return httpx.Response(200, json=names[first:last + 1])
+        if request.method == "DELETE" and path == f"/storage/v1/object/{self.bucket}":
+            names = _json.loads(request.content)["prefixes"]
+            for name in names:
+                self.objects.pop(name, None)
+            return httpx.Response(200, json=[{"name": n} for n in names])
+        return httpx.Response(404, json={"message": f"unexpected {request.method} {path}"})
 
 
 @pytest.fixture
-def s3():
-    import boto3
-    from botocore.stub import Stubber
+def supa():
+    from app.artifacts import SupabaseArtifactStore
+    from app.supabase_admin import admin_client
 
-    from app.artifacts import S3ArtifactStore
-
-    client = boto3.client("s3", region_name="ap-southeast-2", aws_access_key_id="test", aws_secret_access_key="test")
-    with Stubber(client) as stub:
-        yield S3ArtifactStore("bucket", client=client), stub
-        stub.assert_no_pending_responses()
+    fake = FakeSupabase()
+    client = admin_client(url="https://ref.supabase.co", secret_key="sb_secret_test", transport=fake.transport)
+    yield SupabaseArtifactStore("testsphere-artifacts", client=client), fake
+    client.close()
 
 
-def test_s3_put_and_get_keep_artifacts_under_the_root(s3):
-    import io
-
-    from botocore.response import StreamingBody
-
-    store, stub = s3
-    key = "testsphere-artifacts/u1/executions/7/shot.png"
-    stub.add_response("put_object", {}, {"Bucket": "bucket", "Key": key, "Body": b"png", "ContentType": "image/png"})
-    stub.add_response("get_object", {"Body": StreamingBody(io.BytesIO(b"png"), 3), "ContentType": "image/png"},
-                      {"Bucket": "bucket", "Key": key})
-    stub.add_client_error("get_object", "NoSuchKey", http_status_code=404)
-    store.put("u1/executions/7/shot.png", b"png", "image/png")
-    assert store.get("u1/executions/7/shot.png") == (b"png", "image/png")
+def test_supabase_put_and_get_round_trip_and_missing_is_none(supa):
+    store, fake = supa
+    store.put("u1/executions/7/step 1/shot.png", b"png", "image/png")
+    assert store.get("u1/executions/7/step 1/shot.png") == (b"png", "image/png")
     assert store.get("u1/executions/7/missing.png") is None
+    store.put("u1/executions/7/step 1/shot.png", b"new", "image/png")  # upsert: a re-saved baseline
+    assert store.get("u1/executions/7/step 1/shot.png")[0] == b"new"
 
 
-def test_s3_delete_prefix_removes_every_listed_object(s3):
-    store, stub = s3
-    prefix = "testsphere-artifacts/u1/executions/7/"
-    keys = [prefix + "a.png", prefix + "b.zip"]
-    stub.add_response("list_objects_v2", {"Contents": [{"Key": k} for k in keys], "IsTruncated": False},
-                      {"Bucket": "bucket", "Prefix": prefix})
-    stub.add_response("delete_objects", {}, {"Bucket": "bucket",
-                                             "Delete": {"Objects": [{"Key": k} for k in keys], "Quiet": True}})
-    assert store.delete_prefix("u1/executions/7/") == 2
+def test_supabase_delete_prefix_removes_only_that_prefix_in_batches(supa):
+    store, fake = supa
+    store.BATCH = 2  # the Data API caps each listing; deletion keeps going until nothing is left
+    for name in ("a.png", "b.png", "c.zip", "d/dom.html", "e.png"):
+        store.put(f"u1/executions/7/{name}", b"x", "image/png")
+    store.put("u1/executions/70/keep.png", b"x", "image/png")
+    store.put("u2/executions/7/keep.png", b"x", "image/png")
+    assert store.delete_prefix("u1/executions/7/") == 5
+    assert sorted(fake.objects) == ["u1/executions/70/keep.png", "u2/executions/7/keep.png"]
 
 
-def test_s3_retention_adds_one_rule_and_keeps_the_bucket_s_others(s3):
-    store, stub = s3
-    other = {"ID": "logs", "Filter": {"Prefix": "logs/"}, "Status": "Enabled", "Expiration": {"Days": 7}}
-    ours = {"ID": "testsphere-artifacts-retention", "Filter": {"Prefix": "testsphere-artifacts/"},
-            "Status": "Enabled", "Expiration": {"Days": 30}}
-    stub.add_response("get_bucket_lifecycle_configuration", {"Rules": [other]}, {"Bucket": "bucket"})
-    stub.add_response("put_bucket_lifecycle_configuration", {},
-                      {"Bucket": "bucket", "LifecycleConfiguration": {"Rules": [other, ours]}})
-    store.expire_after(30)
-
-    stub.add_response("get_bucket_lifecycle_configuration", {"Rules": [other, ours]}, {"Bucket": "bucket"})
-    store.expire_after(30)  # already in place: no put
-
-    stub.add_client_error("get_bucket_lifecycle_configuration", "NoSuchLifecycleConfiguration", http_status_code=404)
-    stub.add_response("put_bucket_lifecycle_configuration", {},
-                      {"Bucket": "bucket", "LifecycleConfiguration": {"Rules": [ours]}})
-    store.expire_after(30)  # a bucket without rules
+def test_supabase_retention_deletes_only_old_objects(supa):
+    store, fake = supa
+    store.put("u1/executions/1/old.png", b"x", "image/png")
+    store.put("u1/baselines/3.png", b"x", "image/png")
+    fake.objects["u1/executions/1/old.png"] = (b"x", "image/png", "2020-01-01T00:00:00+00:00")
+    assert store.expire_after(30) == 1
+    assert list(fake.objects) == ["u1/baselines/3.png"]
 
 
-def test_s3_store_needs_a_bucket(monkeypatch):
+def test_supabase_errors_are_raised_not_swallowed(supa):
+    import httpx
+
+    from app.artifacts import SupabaseArtifactStore
+    from app.supabase_admin import admin_client
+
+    broken = admin_client(url="https://ref.supabase.co", secret_key="k",
+                          transport=httpx.MockTransport(lambda r: httpx.Response(403, text="new row violates policy")))
+    store = SupabaseArtifactStore("testsphere-artifacts", client=broken)
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        store.put("k", b"x", "image/png")
+    with pytest.raises(RuntimeError, match="migration"):
+        store.delete_prefix("u1/")
+
+
+def test_supabase_store_needs_the_secret_key(monkeypatch):
     from app import artifacts
 
-    monkeypatch.setattr(artifacts.settings, "ARTIFACT_STORE", "s3")
-    monkeypatch.setattr(artifacts.settings, "ARTIFACT_BUCKET", "")
+    monkeypatch.setattr(artifacts.settings, "ARTIFACT_STORE", "supabase")
+    monkeypatch.setattr(artifacts.settings, "SUPABASE_URL", "https://ref.supabase.co")
+    monkeypatch.setattr(artifacts.settings, "SUPABASE_SECRET_KEY", "")
     artifacts.set_artifact_store(None)
-    with pytest.raises(RuntimeError, match="ARTIFACT_STORE=s3 needs ARTIFACT_BUCKET"):
+    with pytest.raises(RuntimeError, match="SUPABASE_SECRET_KEY"):
+        artifacts.get_artifact_store()
+    artifacts.set_artifact_store(None)
+
+
+@pytest.mark.parametrize("old", ["s3", "gcs"])
+def test_retired_artifact_stores_say_what_to_use_instead(monkeypatch, old):
+    from app import artifacts
+
+    monkeypatch.setattr(artifacts.settings, "ARTIFACT_STORE", old)
+    artifacts.set_artifact_store(None)
+    with pytest.raises(RuntimeError, match="ARTIFACT_STORE=supabase"):
         artifacts.get_artifact_store()
     artifacts.set_artifact_store(None)

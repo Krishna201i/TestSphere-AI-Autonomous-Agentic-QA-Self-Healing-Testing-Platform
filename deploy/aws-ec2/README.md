@@ -16,14 +16,16 @@ internet ─▶ caddy :443 ─▶ frontend :8080 ─┬─ dashboard files (ngin
 | `worker` | `testsphere` (same as `backend`) | Pipeline runs (`PIPELINE_EXECUTION=worker`) and the scheduler, so an API restart never interrupts a scan; starts the sandbox for repository tests through `sandbox-gate` |
 | `sandbox-gate` | `testsphere` (same as `backend`) | The only holder of the Docker socket: runs the sandbox's docker commands for the worker, and nothing else ([`app/sandbox_gate.py`](../../backend/app/sandbox_gate.py)) |
 
-Firestore is the shared database (worker mode requires it). The backend and worker run with
+Supabase holds what the API and worker share: the PostgreSQL database (worker mode requires it), sign-in
+(Supabase Auth) and run artifacts (a private Storage bucket). The backend and worker run with
 `ENGINE_MAX_BROWSERS=1`, sized for a 2 GB instance; raise it on a larger one.
 
 ## Secrets
 
 Secrets live in SSM Parameter Store under `/testsphere/` as SecureStrings, never in the repository.
 
-- [`store-secrets.py`](store-secrets.py) (run locally) writes them from your `.env`; `FIREBASE_CREDENTIALS` may be a path to the service-account JSON.
+- [`store-secrets.py`](store-secrets.py) (run locally) writes them from your `.env`: `DATABASE_URL`, `SUPABASE_URL`,
+  `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `TOKEN_ENCRYPTION_KEY` and the AI model keys.
 - [`fetch-env.sh`](fetch-env.sh) (run on the instance) reads them with the instance role into `/opt/testsphere/secrets.env` (mode 600).
 
 To add a secret, add its name to `KEYS` in `store-secrets.py`, run it, then rerun `fetch-env.sh` and `docker compose up -d` on the instance.
@@ -32,10 +34,11 @@ To add a secret, add its name to `KEYS` in `store-secrets.py`, run it, then reru
 
 - Ubuntu 24.04, an encrypted gp3 disk, 2 GB swap, Docker and the Compose plugin, the repository cloned to `/opt/testsphere/app`.
 - Security group: inbound 80 and 443 only. There is no SSH. The instance is managed with **AWS Systems Manager** (Run Command / Session Manager) over HTTPS, so it also works from networks that block port 22.
-- Instance role: `AmazonSSMManagedInstanceCore`, plus read access to `parameter/testsphere/*` only.
+- Instance role: `AmazonSSMManagedInstanceCore`, plus read access to `parameter/testsphere/*` only. Nothing else:
+  the instance reaches Supabase with the keys in SSM, not with AWS credentials.
 - IMDSv2 required; t3 CPU credits on *standard*, so bursts throttle instead of billing extra.
 - `deploy/aws-ec2/.env` on the instance holds `DOMAIN=<elastic-ip-with-dashes>.sslip.io`, or your own domain once DNS points at the Elastic IP.
-  It may also hold `SECURITY_ACTIVE_SCAN_USERS=<firebase-uid>,…` to narrow active (DAST) scans to those accounts. Without it, any account may actively scan the sites whose ownership it verified (Security → Sites for active testing).
+  It may also hold `SECURITY_ACTIVE_SCAN_USERS=<user-id>,…` (Supabase Auth user ids) to narrow active (DAST) scans to those accounts. Without it, any account may actively scan the sites whose ownership it verified (Security → Sites for active testing).
 
 ## Repository tests (CI and sandbox)
 
@@ -78,24 +81,14 @@ A 2 GB instance runs the sandbox (768 MB by default) or a browser test at a time
 larger instance raise `SANDBOX_MEMORY`. The first sandbox run of each kind pulls its image
 (`python:3.12-slim`, `node:22-slim` or `golang:1.23`).
 
-## Artifacts in S3 (optional)
+## Artifacts
 
-By default screenshots, DOM snapshots and traces stay in the `testsphere-data` volume, so they go if the disk
-does. To keep them in S3 instead, once (in the project's selected Region, ap-southeast-2 here; check it in
-AWS Settings > View all projects > Overview > Additional Info > Region):
-
-```sh
-BUCKET=testsphere-artifacts-$(aws sts get-caller-identity --query Account --output text)
-aws s3api create-bucket --bucket "$BUCKET" --region ap-southeast-2     --create-bucket-configuration LocationConstraint=ap-southeast-2
-aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration     BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-# Let the instance role use only that bucket (ROLE = the instance role's name)
-sed "s/BUCKET/$BUCKET/" deploy/aws-ec2/artifacts-role-policy.json > /tmp/artifacts-policy.json
-aws iam put-role-policy --role-name ROLE --policy-name testsphere-artifacts     --policy-document file:///tmp/artifacts-policy.json
-```
-
-Then add `ARTIFACT_STORE=s3` and `ARTIFACT_BUCKET=<bucket>` to this folder's `.env` on the instance and run
-`docker compose up -d`. The app applies `ARTIFACT_RETENTION_DAYS` as a lifecycle rule on `testsphere-artifacts/`.
-New buckets are encrypted (SSE-S3) by default. Artifacts already in the volume stay there until they expire.
+Screenshots, DOM snapshots, traces and visual baselines go to the private `testsphere-artifacts` bucket in
+Supabase Storage (`ARTIFACT_STORE=supabase`, the compose default), so they survive a lost disk and are shared by
+the API and the worker. Only the backend's secret key can read the bucket; the dashboard gets each file through
+the API, which checks it belongs to the caller. The app deletes artifacts older than `ARTIFACT_RETENTION_DAYS`
+(default 30) itself. The bucket and the listing function it uses are created by
+[`supabase/migrations`](../../supabase/migrations).
 
 ## Disk and logs
 
@@ -132,8 +125,8 @@ aws ssm send-command --instance-ids INSTANCE_ID --document-name AWS-ConfigureAWS
 aws ssm send-command --instance-ids INSTANCE_ID --document-name AmazonCloudWatch-ManageAgent     --parameters action=configure,mode=ec2,optionalConfigurationSource=ssm,optionalConfigurationLocation=AmazonCloudWatch-testsphere,optionalRestart=yes
 ```
 
-**Firestore** is backed up on Google's side: `gcloud firestore backups schedules create --database='(default)'
---recurrence=daily --retention=7d` (needs the Blaze plan).
+**The database** is backed up by Supabase: daily backups on every paid plan (Database → Backups), and
+point-in-time recovery as an add-on. On the free plan, take your own: `pg_dump "$DATABASE_URL" > testsphere.sql`.
 
 Costs: about $1–2 a month (2 agent metrics, 5 alarms, incremental snapshots); `aws freetier
 get-account-plan-state` shows whether the project is on the free or paid plan.
@@ -193,11 +186,43 @@ docker compose logs --tail 50 backend worker frontend
 curl -s https://$DOMAIN/api/health      # {"status":"ok",...,"database":"ok","queued":0,"worker":"ok"}
 ```
 
-After the first deploy, add the domain to Firebase → Authentication → Settings → Authorised domains. The frontend
+After the first deploy, set Supabase → Authentication → URL Configuration: **Site URL** `https://$DOMAIN`, and
+`https://$DOMAIN/**` under Redirect URLs (sign-in, email confirmation and password-reset links return there). The frontend
 container serves the dashboard and proxies the API on the same origin, so `VITE_API_URL` and `CORS_ORIGINS` stay unset.
 
 ## Moving from another host
 
 Copy the old host's environment variables into a file (for example `old-host.env`, kept out of git), then run
 `python deploy/aws-ec2/store-secrets.py --env-file old-host.env --all` and reload on the instance. Keep
-`TOKEN_ENCRYPTION_KEY` unchanged: GitHub tokens already in Firestore were encrypted with it.
+`TOKEN_ENCRYPTION_KEY` unchanged: GitHub tokens already in the database were encrypted with it.
+
+## Moving from Firebase to Supabase
+
+Once, for a server that ran on Firebase (Firestore, Firebase Authentication, artifacts in S3):
+
+1. **Supabase project.** Apply the two schema migrations: `backend/app/database/schema.sql` (as
+   `testsphere_document_store`) and [`supabase/migrations`](../../supabase/migrations) (the artifact bucket). Then in
+   Authentication: enable Email, Google and GitHub under Sign In / Providers (Google and GitHub need an OAuth app
+   each, with the callback `https://<project-ref>.supabase.co/auth/v1/callback`), turn on **Allow manual linking**
+   (connecting GitHub for repositories), and set the URL Configuration above.
+2. **Secrets.** Add `DATABASE_URL` (Connect → Session pooler), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
+   `SUPABASE_SECRET_KEY` to your local `.env` and run `python deploy/aws-ec2/store-secrets.py`.
+3. **Data (optional).** Skip this step to start on an empty database: everyone signs up again. To copy the old
+   users and data instead, from `backend/`, with those four variables set and the Firebase service-account key at hand:
+   ```sh
+   pip install -r scripts/requirements-migrate.txt
+   python -m scripts.migrate_firebase_to_supabase --firebase-key key.json --dry-run      # see what would move
+   python -m scripts.migrate_firebase_to_supabase --firebase-key key.json --artifacts-from-s3 <bucket>
+   ```
+   It is safe to run again (users are matched by email, documents replaced by id), so run it once more right
+   before switching over to pick up the last changes. It writes `firebase-uid-map.json` (old uid → new id; holds
+   email addresses, keep it private): use it to update `SECURITY_ACTIVE_SCAN_USERS` in this folder's `.env`.
+4. **Switch.** Deploy this version (CI → Deploy) or `./fetch-env.sh && docker compose up -d` on the instance, and
+   check `https://$DOMAIN/api/health` says `"database":"ok"`. (`ARTIFACT_STORE` / `ARTIFACT_BUCKET` in this folder's `.env`
+   no longer apply: the compose file fixes them to the Supabase bucket.)
+5. **Tell users.** If you skipped step 3, everyone creates a new account and reconnects GitHub; clear
+   `SECURITY_ACTIVE_SCAN_USERS` in this folder's `.env` (it holds Firebase uids). Otherwise: Google and GitHub users just sign in. Password users choose a new password with **Forgot
+   password?** (Firebase's password hashes cannot be moved). Guest accounts and phone-only accounts are not moved.
+6. **Clean up**, once all is well: `python deploy/aws-ec2/store-secrets.py --remove-retired` deletes the Firebase
+   settings (the service-account key included) from SSM; delete the instance role's `testsphere-artifacts` S3
+   policy and, after you no longer need it, the S3 bucket and the Firebase project.

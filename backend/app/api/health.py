@@ -1,7 +1,7 @@
 """
 TestSphere-AI — Health Check Endpoint.
 
-Reports whether the API is up and whether its storage backend (Firestore in
+Reports whether the API is up and whether its storage backend (Supabase PostgreSQL in
 production) is usable.  The storage probe is cached for a few seconds so
 frequent dashboard polling does not hammer the database.
 

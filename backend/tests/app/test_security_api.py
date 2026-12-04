@@ -278,7 +278,7 @@ def test_an_active_finding_can_be_retested(active_client) -> None:
 
 
 def test_signed_in_users_attack_only_sites_they_verified(active_client, monkeypatch, fresh_store) -> None:
-    """With sign-in on, proof of ownership is the gate (guests included); a
+    """With sign-in on, proof of ownership is the gate; a
     SECURITY_ACTIVE_SCAN_USERS list narrows it, and an empty list is never
     "anyone may attack anything"."""
     from datetime import UTC, datetime
@@ -287,9 +287,9 @@ def test_signed_in_users_attack_only_sites_they_verified(active_client, monkeypa
     from app.models import SCAN_TARGETS
 
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
-    tokens = {"guest": {"uid": "anon1", "firebase": {"sign_in_provider": "anonymous"}},
-              "bob": {"uid": "bob", "email": "b@x.example", "firebase": {"sign_in_provider": "password"}},
-              "ann": {"uid": "ann", "email": "a@x.example", "firebase": {"sign_in_provider": "password"}}}
+    tokens = {"guest": {"sub": "anon1", "is_anonymous": True},
+              "bob": {"sub": "bob", "email": "b@x.example", "app_metadata": {"provider": "email"}},
+              "ann": {"sub": "ann", "email": "a@x.example", "app_metadata": {"provider": "email"}}}
     monkeypatch.setattr(auth, "verify_token", lambda t: tokens[t])
     body = {"url": "http://app.test/search?q=hi", "active": True}
 
@@ -301,9 +301,11 @@ def test_signed_in_users_attack_only_sites_they_verified(active_client, monkeypa
 
     # Proof required: any account, but only for a site it verified
     monkeypatch.setattr(settings, "REQUIRE_DOMAIN_VERIFICATION", "on")
-    for who in ("guest", "ann"):
-        resp = active_client.post("/api/security/scan", json=body, headers={"Authorization": f"Bearer {who}"})
-        assert resp.status_code == 403 and "not verified" in resp.json()["detail"], who
+    resp = active_client.post("/api/security/scan", json=body, headers={"Authorization": "Bearer ann"})
+    assert resp.status_code == 403 and "not verified" in resp.json()["detail"]
+    # Guest (anonymous) sessions are not accounts at all
+    resp = active_client.post("/api/security/scan", json=body, headers={"Authorization": "Bearer guest"})
+    assert resp.status_code == 401
     fresh_store.insert(SCAN_TARGETS, owner_uid="ann", host="app.test", url="http://app.test", token="t",
                        verified_at=datetime.now(UTC).isoformat())
     resp = active_client.post("/api/security/scan", json=body, headers={"Authorization": "Bearer ann"})
@@ -313,9 +315,8 @@ def test_signed_in_users_attack_only_sites_they_verified(active_client, monkeypa
 
     # A list narrows it to the listed accounts
     monkeypatch.setattr(settings, "SECURITY_ACTIVE_SCAN_USERS", "ann, carol")
-    for who in ("guest", "bob"):
-        resp = active_client.post("/api/security/scan", json=body, headers={"Authorization": f"Bearer {who}"})
-        assert resp.status_code == 403, who
+    resp = active_client.post("/api/security/scan", json=body, headers={"Authorization": "Bearer bob"})
+    assert resp.status_code == 403
     resp = active_client.post("/api/security/scan", json=body, headers={"Authorization": "Bearer ann"})
     assert resp.status_code == 200
     key = _by_id(resp.json()["findings"])["SEC-XSS-REFLECTED"]["key"]
@@ -330,7 +331,7 @@ def test_signed_in_users_attack_only_sites_they_verified(active_client, monkeypa
 
 
 async def test_saving_a_scan_does_not_block_the_event_loop(fresh_store) -> None:
-    """Saving reads and writes each finding; on Firestore each is a network round
+    """Saving reads and writes each finding; on PostgreSQL each is a network round
     trip. They run in a thread, so the event loop (every other request) keeps going."""
     import asyncio
     import time
@@ -479,7 +480,7 @@ def test_an_active_scan_of_an_unverified_host_is_refused_until_it_is_verified(ac
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
     monkeypatch.setattr(settings, "SECURITY_ACTIVE_SCAN_USERS", "ann")
     monkeypatch.setattr(settings, "REQUIRE_DOMAIN_VERIFICATION", "on")
-    monkeypatch.setattr(auth, "verify_token", lambda t: {"uid": "ann", "firebase": {"sign_in_provider": "password"}})
+    monkeypatch.setattr(auth, "verify_token", lambda t: {"sub": "ann", "app_metadata": {"provider": "email"}})
     body = {"url": "http://app.test/search?q=hi", "active": True}
     headers = {"Authorization": "Bearer ann"}
 

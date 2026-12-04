@@ -24,7 +24,7 @@ queued runs survive API restarts or sleep.  It also runs the scheduler
 - Polling backs off while the queue stays empty (POLL_SECONDS doubling up to
   IDLE_POLL_SECONDS) and stale runs are looked for every REAP_SECONDS: an
   idle worker costs a few thousand database reads a day, not tens of
-  thousands (each query is at least one read on Firestore).
+  thousands (each query is a round trip to the database).
 """
 
 from __future__ import annotations

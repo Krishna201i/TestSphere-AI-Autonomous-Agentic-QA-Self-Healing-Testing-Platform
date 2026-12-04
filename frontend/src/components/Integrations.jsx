@@ -19,7 +19,7 @@ export default function Integrations() {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const { user, githubRepoToken } = useAuth();
+  const { user, githubRepoToken, githubGrant, clearGithubGrant } = useAuth();
   const canUseWindow = Boolean(user && user.provider !== 'local');
 
   useEffect(() => {
@@ -27,6 +27,18 @@ export default function Integrations() {
       .then((rows) => setGithub(rows.find((r) => r.provider === 'github') || { connected: false }))
       .catch(() => setGithub({ connected: false }));
   }, []);
+
+  // Back from GitHub with repository access (githubRepoToken left the page for it)
+  useEffect(() => {
+    if (!githubGrant) return;
+    clearGithubGrant();
+    setBusy(true);
+    setError(null);
+    connectGitHub(githubGrant)
+      .then(setGithub)
+      .catch((err) => setError(err.message))
+      .finally(() => setBusy(false));
+  }, [githubGrant, clearGithubGrant]);
 
   async function connect(e) {
     e.preventDefault();
@@ -46,12 +58,11 @@ export default function Integrations() {
     setBusy(true);
     setError(null);
     try {
-      const granted = await githubRepoToken();
-      if (!granted) throw new Error('GitHub did not return access. Try again, or paste a token below.');
-      setGithub(await connectGitHub(granted));
+      // Leaves for GitHub; the grant is connected when the page comes back (above)
+      const left = await githubRepoToken();
+      if (left === null) throw new Error('Sign in first, or paste a token below.');
     } catch (err) {
       setError(err.code ? authMessage(err) : err.message);
-    } finally {
       setBusy(false);
     }
   }

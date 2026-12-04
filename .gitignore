@@ -74,5 +74,7 @@ data/
 # --- Firebase service-account keys (never commit) ---
 *-firebase-adminsdk-*.json
 firebase-key*.json
+# The uid map the Firebase -> Supabase migration writes (holds email addresses)
+firebase-uid-map.json
 serviceAccount*.json
 service-account*.json

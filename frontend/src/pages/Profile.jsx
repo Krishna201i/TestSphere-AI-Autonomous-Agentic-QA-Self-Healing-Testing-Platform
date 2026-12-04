@@ -140,7 +140,7 @@ export default function Profile({ onNavigate }) {
           <h1>Settings</h1>
           <p>Your account, the services TestSphere connects to, and the AI model it uses.</p>
         </div>
-        {auth.mode === 'firebase' && (
+        {auth.mode === 'supabase' && (
           <button type="button" className="btn" onClick={auth.signOut}><LogOut size={16} /> Sign out</button>
         )}
       </div>
@@ -213,7 +213,7 @@ export default function Profile({ onNavigate }) {
 
       <Integrations />
       <CodebaseIngestion />
-      {auth.mode === 'firebase' && <ApiTokens />}
+      {auth.mode === 'supabase' && <ApiTokens />}
 
       <section className="card">
         <div className="card-head"><h3>AI model</h3></div>
@@ -228,7 +228,7 @@ export default function Profile({ onNavigate }) {
             <ShieldCheck size={14} /> privacy notice
           </button>.
         </p>
-        {auth.mode === 'firebase'
+        {auth.mode === 'supabase'
           ? <DeleteAccount onDeleted={() => auth.signOut()} />
           : <p className="muted small m-0">Sign-in is off on this server, so there is no personal account to delete.</p>}
       </section>

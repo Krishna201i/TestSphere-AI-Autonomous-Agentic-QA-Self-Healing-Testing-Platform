@@ -58,17 +58,6 @@ function AuthShell({ children }) {
   );
 }
 
-function MicrosoftMark() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 23 23" aria-hidden="true">
-      <path fill="#F25022" d="M1 1h10v10H1z" />
-      <path fill="#7FBA00" d="M12 1h10v10H12z" />
-      <path fill="#00A4EF" d="M1 12h10v10H1z" />
-      <path fill="#FFB900" d="M12 12h10v10H12z" />
-    </svg>
-  );
-}
-
 function GoogleMark() {
   return (
     <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
@@ -100,7 +89,7 @@ export function AuthGate() {
           <h1>{auth.status === 'offline' ? 'Can’t reach TestSphere' : 'Sign-in isn’t set up on this server'}</h1>
           <p>{auth.status === 'offline'
             ? 'The server isn’t answering. Check your connection, then try again.'
-            : 'The server requires sign-in but is missing its Firebase settings. Whoever runs it needs to add them.'}</p>
+            : 'The server requires sign-in but is missing its Supabase settings. Whoever runs it needs to add them.'}</p>
         </div>
         <div className="subbox small cell-wrap">{auth.error}</div>
         {auth.status === 'offline' && <p className="hint m-0">Server address: <span className="mono">{API_BASE_LABEL}</span></p>}
@@ -108,7 +97,51 @@ export function AuthGate() {
       </AuthShell>
     );
   }
+  if (auth.status === 'recovery') return <NewPassword />;
   return <Login />;
+}
+
+/** Back from a password-reset email: choose the new password. */
+function NewPassword() {
+  const { updatePassword, signOut } = useAuth();
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function onSubmit(e) {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await updatePassword(password);
+    } catch (err) {
+      setError(authMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AuthShell>
+      <div className="auth-heading">
+        <h1>Choose a new password</h1>
+        <p>You’re signed in from the reset link. Pick the password you’ll use from now on.</p>
+      </div>
+      <form className="auth-form" onSubmit={onSubmit}>
+        <label className="field">
+          New password
+          <input className="input auth-field" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+            required minLength={6} autoComplete="new-password" aria-describedby="new-password-hint" />
+          <span className="hint" id="new-password-hint">At least 6 characters.</span>
+        </label>
+        {error && <div className="error-text" role="alert">{error}</div>}
+        <button type="submit" className="btn btn-primary btn-block auth-submit" disabled={busy}>
+          {busy ? 'Saving…' : 'Save password'}
+        </button>
+      </form>
+      <button type="button" className="link-btn small self-center" onClick={signOut}>Cancel and sign out</button>
+    </AuthShell>
+  );
 }
 
 /** "Trouble signing in?": shows exactly which piece of sign-in is broken. */
@@ -142,18 +175,14 @@ const HEADINGS = {
   signin: 'Sign in to TestSphere',
   signup: 'Create your account',
   reset: 'Reset your password',
-  phone: 'Sign in with your phone',
 };
 
 function Login() {
   const {
-    signIn, signUp, signInWithGoogle, signInWithGitHub, signInWithMicrosoft, resetPassword, signInAsGuest, sendPhoneCode,
-    confirmPhoneCode,
-    linkNeeded, notice: sessionNotice, clearNotice,
+    signIn, signUp, signInWithGoogle, signInWithGitHub, resetPassword, notice: sessionNotice, clearNotice,
   } = useAuth();
-  const [mode, setMode] = useState('signin'); // signin | signup | reset | phone
-  const [form, setForm] = useState({ name: '', email: '', password: '', phone: '', code: '' });
-  const [codeSent, setCodeSent] = useState(false);
+  const [mode, setMode] = useState('signin'); // signin | signup | reset
+  const [form, setForm] = useState({ name: '', email: '', password: '' });
   const [remember, setRemember] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -176,23 +205,15 @@ function Login() {
     }
   }
 
-  function onPhoneSubmit(e) {
-    e.preventDefault();
-    if (codeSent) {
-      attempt(() => confirmPhoneCode(form.code));
-    } else {
-      attempt(async () => {
-        await sendPhoneCode(form.phone, 'phone-send');
-        setCodeSent(true);
-        setNotice(`Code sent to ${form.phone}.`);
-      });
-    }
-  }
-
   function onSubmit(e) {
     e.preventDefault();
     if (mode === 'signin') attempt(() => signIn(form.email, form.password, remember));
-    else if (mode === 'signup') attempt(() => signUp(form.name, form.email, form.password));
+    else if (mode === 'signup') {
+      attempt(async () => {
+        const { confirmEmail } = await signUp(form.name, form.email, form.password);
+        if (confirmEmail) setNotice(`Almost done: open the link we sent to ${form.email} to confirm your account, then sign in.`);
+      });
+    }
     else {
       attempt(async () => {
         await resetPassword(form.email);
@@ -205,14 +226,12 @@ function Login() {
     setMode(next);
     setError(null);
     setNotice(null);
-    setCodeSent(false);
   }
 
   const subtitle = {
     signin: <>New here? <button type="button" className="link-btn" onClick={() => switchTo('signup')}>Create an account</button></>,
     signup: <>Have an account? <button type="button" className="link-btn" onClick={() => switchTo('signin')}>Sign in</button></>,
     reset: 'Enter your account’s email. We’ll send you a link to choose a new password.',
-    phone: 'We’ll text you a 6-digit code.',
   }[mode];
   return (
     <AuthShell>
@@ -221,16 +240,6 @@ function Login() {
         <p>{subtitle}</p>
       </div>
       {sessionNotice && <div className="subbox small cell-wrap bad-text" role="alert">{sessionNotice}</div>}
-
-      {linkNeeded && (
-        <div className="subbox small cell-wrap" role="status">
-          <b>This email already has a TestSphere account.</b> Sign in the way you first did (usually Google) and GitHub
-          is added to it, so either works from then on.
-          <button type="button" className="btn btn-primary btn-block mt-2" disabled={busy} onClick={() => attempt(signInWithGoogle)}>
-            <GoogleMark /> Continue with Google to add GitHub
-          </button>
-        </div>
-      )}
 
       {(mode === 'signin' || mode === 'signup') && (
         <>
@@ -243,40 +252,11 @@ function Login() {
               onClick={() => attempt(signInWithGitHub)}>
               <Github size={18} aria-hidden="true" /> GitHub
             </button>
-            <button type="button" className="btn auth-provider" aria-label="Continue with Microsoft" disabled={busy}
-              onClick={() => attempt(signInWithMicrosoft)}>
-              <MicrosoftMark /> Microsoft
-            </button>
           </div>
           <div className="auth-or"><span>or use your email</span></div>
         </>
       )}
 
-      {mode === 'phone' && (
-        <form className="auth-form" onSubmit={onPhoneSubmit}>
-          <label className="field">
-            Phone number
-            <input className="input auth-field" type="tel" value={form.phone} onChange={set('phone')} autoComplete="tel" required
-              placeholder="+91 98765 43210" disabled={codeSent} />
-            <span className="hint">With the country code.</span>
-          </label>
-          {codeSent && (
-            <label className="field">
-              6-digit code
-              <input className="input auth-field" inputMode="numeric" value={form.code} onChange={set('code')} required
-                autoComplete="one-time-code" maxLength={6} />
-            </label>
-          )}
-          {error && <div className="error-text" role="alert">{error}</div>}
-          {notice && <div className="ok-text small" role="status">{notice}</div>}
-          <button type="submit" id="phone-send" className="btn btn-primary btn-block auth-submit" disabled={busy}>
-            {codeSent ? (busy ? 'Checking…' : 'Sign in') : (busy ? 'Sending…' : 'Send code')}
-          </button>
-          {codeSent && <button type="button" className="link-btn small" onClick={() => switchTo('phone')}>Use another number</button>}
-        </form>
-      )}
-
-      {mode !== 'phone' && (
       <form className="auth-form" onSubmit={onSubmit}>
         {mode === 'signup' && (
           <label className="field">
@@ -323,23 +303,10 @@ function Login() {
           {mode === 'reset' && (busy ? 'Sending…' : 'Send reset link')}
         </button>
       </form>
-      )}
 
-      {(mode === 'reset' || mode === 'phone') && (
+      {mode === 'reset' && (
         <button type="button" className="link-btn small self-center" onClick={() => switchTo('signin')}>Back to sign in</button>
       )}
-      {(mode === 'signin' || mode === 'signup') && (
-        <ul className="auth-alt">
-          <li><button type="button" className="link-btn" disabled={busy} onClick={() => switchTo('phone')}>Use a phone number instead</button></li>
-          {mode === 'signin' && (
-            <li>
-              <button type="button" className="link-btn" disabled={busy} onClick={() => attempt(signInAsGuest)}>Try it as a guest</button>
-              <span className="hint">No account needed. Your work is deleted when you sign out.</span>
-            </li>
-          )}
-        </ul>
-      )}
-
       <footer className="auth-foot">
         <p>By {mode === 'signup' ? 'creating an account' : 'signing in'}, you agree to{' '}
           <button type="button" className="link-btn" onClick={() => { window.location.hash = '/privacy'; }}>how we handle your data</button>.

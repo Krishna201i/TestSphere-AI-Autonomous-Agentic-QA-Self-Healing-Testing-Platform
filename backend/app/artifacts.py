@@ -7,11 +7,10 @@ store and returns their keys, which are saved on the execution record.
 
 Backends (``ARTIFACT_STORE``):
   * ``local`` — files under ``ARTIFACTS_DIR`` (development, single server).
-  * ``gcs``   — a Cloud Storage bucket (``ARTIFACT_BUCKET``), via the same
-    firebase-admin credentials as Firestore.  Survives redeploys and is shared
-    by the API and a separate worker.
-  * ``s3``    — an S3 bucket (``ARTIFACT_BUCKET``), with the default AWS
-    credential chain (the instance role on EC2).  Same guarantees as ``gcs``.
+  * ``supabase`` — a private Supabase Storage bucket (``ARTIFACT_BUCKET``,
+    default ``testsphere-artifacts``), with ``SUPABASE_URL`` and the server's
+    ``SUPABASE_SECRET_KEY``.  Survives redeploys and is shared by the API and
+    a separate worker.
 
 Keys are ``{owner_uid}/executions/{execution_id}/{name}``; the API only
 serves keys recorded on an execution the caller owns, so a key is never
@@ -25,8 +24,10 @@ import mimetypes
 import re
 import shutil
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from app.config import settings
 
@@ -115,100 +116,79 @@ class MemoryArtifactStore:
         return 0
 
 
-class GCSArtifactStore:
-    """Cloud Storage bucket; everything lives under ROOT so a lifecycle rule
-    can expire it without touching anything else in the bucket."""
+class SupabaseArtifactStore:
+    """A private Supabase Storage bucket, reached with the server's secret key.
 
-    ROOT = "testsphere-artifacts/"
+    Listing goes through the ``testsphere_artifact_names`` database function
+    (supabase/migrations/..._testsphere_artifact_storage.sql): one query for
+    every object under a prefix, where the Storage API lists one folder at a
+    time.  The Data API returns at most 1000 rows per call, so deletions work
+    in batches until nothing is left.
+    """
 
-    def __init__(self, bucket: str) -> None:
-        from firebase_admin import storage
-
-        from app.database.store import firebase_app
-
-        app = firebase_app(settings.FIREBASE_CREDENTIALS or None, settings.FIREBASE_PROJECT_ID or None)
-        self.bucket = storage.bucket(bucket, app=app)
-
-    def put(self, key: str, data: bytes, content_type: str) -> None:
-        self.bucket.blob(self.ROOT + key).upload_from_string(data, content_type=content_type)
-
-    def get(self, key: str) -> tuple[bytes, str] | None:
-        blob = self.bucket.blob(self.ROOT + key)
-        if not blob.exists():
-            return None
-        data = blob.download_as_bytes()
-        return data, blob.content_type or "application/octet-stream"
-
-    def delete_prefix(self, prefix: str) -> int:
-        blobs = list(self.bucket.list_blobs(prefix=self.ROOT + prefix))
-        for blob in blobs:
-            blob.delete()
-        return len(blobs)
-
-    def expire_after(self, days: int) -> int:
-        """Ask Cloud Storage to delete artifacts after *days* (a bucket lifecycle rule)."""
-        self.bucket.reload()
-        rules = [r for r in self.bucket.lifecycle_rules
-                 if self.ROOT not in (r.get("condition", {}).get("matchesPrefix") or [])]
-        self.bucket.lifecycle_rules = rules
-        self.bucket.add_lifecycle_delete_rule(age=days, matches_prefix=[self.ROOT])
-        self.bucket.patch()
-        return 0
-
-
-class S3ArtifactStore:
-    """S3 bucket; everything lives under ROOT so the lifecycle rule that
-    applies the retention never touches anything else in the bucket."""
-
-    ROOT = "testsphere-artifacts/"
-    RULE_ID = "testsphere-artifacts-retention"
+    BATCH = 1000
 
     def __init__(self, bucket: str, client: Any = None) -> None:
         if client is None:
-            import boto3
-            from botocore.config import Config
+            from app.supabase_admin import admin_client
 
-            client = boto3.client("s3", config=Config(retries={"mode": "standard"}, connect_timeout=5,
-                                                      read_timeout=30))
+            client = admin_client(timeout=60.0)
         self.client = client
         self.bucket = bucket
 
+    def _object_path(self, key: str) -> str:
+        return f"{quote(self.bucket, safe='')}/{quote(key, safe='/')}"
+
     def put(self, key: str, data: bytes, content_type: str) -> None:
-        self.client.put_object(Bucket=self.bucket, Key=self.ROOT + key, Body=data, ContentType=content_type)
+        response = self.client.post(f"/storage/v1/object/{self._object_path(key)}", content=data,
+                                    headers={"content-type": content_type, "x-upsert": "true"})
+        if response.status_code >= 400:
+            raise RuntimeError(f"Supabase Storage refused the upload (HTTP {response.status_code}): {response.text[:200]}")
 
     def get(self, key: str) -> tuple[bytes, str] | None:
-        try:
-            response = self.client.get_object(Bucket=self.bucket, Key=self.ROOT + key)
-        except self.client.exceptions.NoSuchKey:
+        response = self.client.get(f"/storage/v1/object/authenticated/{self._object_path(key)}")
+        # A missing object is a 404, or a 400 whose body says not_found (older Storage versions)
+        text = response.text.lower()
+        if response.status_code == 404 or (response.status_code == 400 and ("not_found" in text or "not found" in text)):
             return None
-        with response["Body"] as body:
-            return body.read(), response.get("ContentType") or "application/octet-stream"
+        if response.status_code >= 400:
+            raise RuntimeError(f"Supabase Storage could not read {key} (HTTP {response.status_code}): {response.text[:200]}")
+        return response.content, response.headers.get("content-type") or "application/octet-stream"
+
+    def _names(self, prefix: str, older_than: str | None = None) -> list[str]:
+        body: dict[str, Any] = {"p_bucket": self.bucket, "p_prefix": prefix}
+        if older_than:
+            body["p_older_than"] = older_than
+        response = self.client.post("/rest/v1/rpc/testsphere_artifact_names", json=body,
+                                    headers={"Range": f"0-{self.BATCH - 1}"})
+        if response.status_code >= 400:
+            raise RuntimeError(f"Listing artifacts failed (HTTP {response.status_code}): {response.text[:200]}. "
+                               "Is the testsphere_artifact_storage migration applied?")
+        return [str(name) for name in response.json()]
+
+    def _delete_names(self, names: list[str]) -> None:
+        response = self.client.request("DELETE", f"/storage/v1/object/{quote(self.bucket, safe='')}",
+                                       json={"prefixes": names})
+        if response.status_code >= 400:
+            raise RuntimeError(f"Supabase Storage refused the deletion (HTTP {response.status_code}): {response.text[:200]}")
+
+    def _delete_matching(self, prefix: str, older_than: str | None = None) -> int:
+        removed, previous = 0, None
+        while True:
+            names = self._names(prefix, older_than)
+            if not names or names == previous:  # nothing left, or nothing could be deleted
+                return removed
+            self._delete_names(names)
+            removed += len(names)
+            previous = names
 
     def delete_prefix(self, prefix: str) -> int:
-        pages = self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=self.ROOT + prefix)
-        keys = list(pages.search("Contents[].Key"))
-        for start in range(0, len(keys), 1000):  # the most one request may delete
-            self.client.delete_objects(Bucket=self.bucket, Delete={
-                "Objects": [{"Key": k} for k in keys[start:start + 1000]], "Quiet": True})
-        return len(keys)
+        return self._delete_matching(prefix)
 
     def expire_after(self, days: int) -> int:
-        """Have S3 delete artifacts after *days* (a lifecycle rule), keeping the bucket's other rules."""
-        from botocore.exceptions import ClientError
-
-        try:
-            rules = self.client.get_bucket_lifecycle_configuration(Bucket=self.bucket)["Rules"]
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] != "NoSuchLifecycleConfiguration":
-                raise
-            rules = []
-        ours = {"ID": self.RULE_ID, "Filter": {"Prefix": self.ROOT}, "Status": "Enabled",
-                "Expiration": {"Days": days}}
-        if ours in rules:
-            return 0  # already in place: no write every few hours
-        rules = [r for r in rules if r.get("ID") != self.RULE_ID] + [ours]
-        self.client.put_bucket_lifecycle_configuration(Bucket=self.bucket, LifecycleConfiguration={"Rules": rules})
-        return 0
+        """Delete artifacts last written more than *days* ago (Storage has no lifecycle rules)."""
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        return self._delete_matching("", cutoff)
 
 
 _store: ArtifactStore | None = None
@@ -218,14 +198,13 @@ def get_artifact_store() -> ArtifactStore:
     """The configured store (created on first use)."""
     global _store
     if _store is None:
-        if settings.ARTIFACT_STORE == "gcs":
+        if settings.ARTIFACT_STORE == "supabase":
             if not settings.ARTIFACT_BUCKET:
-                raise RuntimeError("ARTIFACT_STORE=gcs needs ARTIFACT_BUCKET (e.g. your-project.appspot.com).")
-            _store = GCSArtifactStore(settings.ARTIFACT_BUCKET)
-        elif settings.ARTIFACT_STORE == "s3":
-            if not settings.ARTIFACT_BUCKET:
-                raise RuntimeError("ARTIFACT_STORE=s3 needs ARTIFACT_BUCKET (an S3 bucket in this server's Region).")
-            _store = S3ArtifactStore(settings.ARTIFACT_BUCKET)
+                raise RuntimeError("ARTIFACT_STORE=supabase needs ARTIFACT_BUCKET (default testsphere-artifacts).")
+            _store = SupabaseArtifactStore(settings.ARTIFACT_BUCKET)
+        elif settings.ARTIFACT_STORE in ("s3", "gcs"):
+            raise RuntimeError(f"ARTIFACT_STORE={settings.ARTIFACT_STORE} is no longer supported: artifacts are kept in "
+                               "Supabase Storage. Set ARTIFACT_STORE=supabase (with SUPABASE_URL and SUPABASE_SECRET_KEY).")
         else:
             _store = LocalArtifactStore(settings.ARTIFACTS_DIR)
     return _store
@@ -407,9 +386,7 @@ def expire_old_artifacts(force: bool = False) -> int | None:
     try:
         removed = get_artifact_store().expire_after(days)
     except Exception as exc:  # noqa: BLE001 - retried on the next window
-        logger.warning("Could not apply the %s-day artifact retention: %s. On Cloud Storage the service "
-                       "account needs storage.buckets.update; on S3 the role needs s3:GetLifecycleConfiguration "
-                       "and s3:PutLifecycleConfiguration. Or add the lifecycle rule in the console.", days, exc)
+        logger.warning("Could not apply the %s-day artifact retention: %s", days, exc)
         return None
     if removed:
         logger.info("Removed %s artifact(s) older than %s days", removed, days)

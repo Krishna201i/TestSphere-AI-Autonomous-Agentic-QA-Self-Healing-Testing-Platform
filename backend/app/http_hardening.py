@@ -3,7 +3,7 @@ TestSphere-AI — HTTP hardening for every response and request.
 
 * Security headers.  TestSphere flags missing headers on other sites, so it
   sends them itself: a Content-Security-Policy for the dashboard (its own
-  scripts, Google Fonts, Firebase sign-in), frame-ancestors/X-Frame-Options
+  scripts, Google Fonts, Supabase sign-in), frame-ancestors/X-Frame-Options
   against clickjacking, nosniff, a referrer policy, and HSTS over HTTPS.  A
   route that sets its own policy (artifact downloads use ``sandbox``) keeps it.
 * Request size limit.  Bodies over ``MAX_REQUEST_BYTES`` are refused with 413
@@ -19,12 +19,12 @@ MAX_WEBHOOK_BYTES = 10 * 1024 * 1024
 
 CSP = "; ".join([
     "default-src 'self'",
-    "script-src 'self' https://apis.google.com https://www.gstatic.com",
+    "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com",
-    "frame-src https://*.firebaseapp.com https://*.web.app https://accounts.google.com",
+    # Supabase Auth (sign-in, token refresh); Google and GitHub sign-in are full-page redirects
+    "connect-src 'self' https://*.supabase.co",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",

@@ -27,8 +27,8 @@ def get_store() -> Store:
                 _store = create_store(
                     settings.DATABASE_BACKEND,
                     local_path=settings.LOCAL_DB_PATH,
-                    credentials=settings.FIREBASE_CREDENTIALS or None,
-                    project_id=settings.FIREBASE_PROJECT_ID or None,
+                    database_url=settings.DATABASE_URL or None,
+                    pool_max=settings.DB_POOL_MAX,
                 )
                 logger.info("Storage backend: %s", _store.name)
     return _store

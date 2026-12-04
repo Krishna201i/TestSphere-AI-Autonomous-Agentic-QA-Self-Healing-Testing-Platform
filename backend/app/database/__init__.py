@@ -1,7 +1,7 @@
 """
 TestSphere-AI — Database Package.
 
-Document storage (Firestore in production) behind the ``Store`` interface.
+Document storage (Supabase PostgreSQL in production) behind the ``Store`` interface.
 """
 
 from app.database.session import get_db, get_store, init_db, set_store

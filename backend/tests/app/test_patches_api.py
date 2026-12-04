@@ -88,8 +88,8 @@ def test_local_paths_and_bad_git_urls_are_refused(repo, monkeypatch):
 
 def test_patches_belong_to_their_owner(repo, monkeypatch):
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
-    tokens = {"a": {"uid": "alice", "email": "a@x.example", "firebase": {"sign_in_provider": "password"}},
-              "b": {"uid": "bob", "email": "b@x.example", "firebase": {"sign_in_provider": "password"}}}
+    tokens = {"a": {"sub": "alice", "email": "a@x.example", "app_metadata": {"provider": "email"}},
+              "b": {"sub": "bob", "email": "b@x.example", "app_metadata": {"provider": "email"}}}
     monkeypatch.setattr(auth, "verify_token", lambda t: tokens[t])
     seed_finding(get_store(), "SEC-HDR-FRAME", owner="alice")
     client = TestClient(app)

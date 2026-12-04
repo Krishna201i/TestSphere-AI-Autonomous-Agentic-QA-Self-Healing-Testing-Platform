@@ -2,7 +2,7 @@
 
 ## 1. Architectural Overview
 
-TestSphere-AI's backend serves as the persistence, API coordination, and lifecycle management layer of the platform. Built on **FastAPI** with **Firebase Cloud Firestore** for persistence, it provides asynchronous and synchronous API endpoints, document storage behind a swappable `Store` interface, schema validation via Pydantic v2, and bidirectional bridge interfaces connecting AI test planning with headless browser automation.
+TestSphere-AI's backend serves as the persistence, API coordination, and lifecycle management layer of the platform. Built on **FastAPI** with **Supabase PostgreSQL** for persistence, it provides asynchronous and synchronous API endpoints, document storage behind a swappable `Store` interface, schema validation via Pydantic v2, and bidirectional bridge interfaces connecting AI test planning with headless browser automation.
 
 ```
                            +-------------------------------------+
@@ -38,7 +38,7 @@ TestSphere-AI's backend serves as the persistence, API coordination, and lifecyc
                      |                                               | Member 2 (Engine)   |
                      v                                               +---------------------+
          +-----------------------+
-         |  Cloud Firestore      |
+         |  Supabase PostgreSQL  |
          | (local JSON offline)  |
          +-----------------------+
 ```
@@ -54,15 +54,16 @@ named collections of documents with integer ids, equality filters and ordering. 
 
 | `DATABASE_BACKEND` | Implementation | Use |
 | --- | --- | --- |
-| `firestore` | `FirestoreStore` (firebase-admin) | Production. Credentials from `FIREBASE_CREDENTIALS` |
+| `postgres` | `PostgresStore` (psycopg, a connection pool) | Production (Supabase). Connection string in `DATABASE_URL` |
 | `local` | `LocalStore` (JSON file, atomic writes) | Offline local development (`LOCAL_DB_PATH`) |
 | `memory` | `MemoryStore` | Tests |
 
-Every backend passes the same contract tests (`backend/tests/app/test_store.py`), including Firestore via the official emulator.
-Ids are per-collection integers. In Firestore an insert claims the next id with `create()` (which never overwrites an
-existing document) and raises the collection's hint `_meta/counters_<collection>.next` with the atomic `Maximum`
-transform, so concurrent inserts never wait on a transaction and deleted ids are never reused; a collection without a
-hint continues from the older shared `_meta/counters` document. Every document has
+Every backend passes the same contract tests (`backend/tests/app/test_store.py`), PostgreSQL against a real server
+(`TEST_POSTGRES_URL`; CI starts one). Ids are per-collection integers. In PostgreSQL every collection is a slice of
+one table, `documents` (collection, id, doc JSONB; [`schema.sql`](../backend/app/database/schema.sql)); an insert
+claims the next id from the collection's row in `document_counters` in the same statement, so concurrent inserts get
+unique ids and deleted ids are never reused. Equality filters are JSONB containment (a GIN index), and
+`update_if` is one conditional `UPDATE`, so of concurrent callers exactly one wins. Every document has
 `id`, `created_at` and `updated_at` (ISO 8601 UTC strings).
 
 ### Collections
@@ -78,7 +79,7 @@ hint continues from the older shared `_meta/counters` document. Every document h
 | `codebase_blueprints` | `source`, `name`, `data` (blueprint JSON) | — |
 | `agent_memory` | `kind` (`execution`/`element`/`healing`), `data` (record JSON) | — |
 
-Firestore has no foreign keys, so the services implement the cascades: deleting a project deletes its applications,
+Documents have no foreign keys, so the services implement the cascades: deleting a project deletes its applications,
 their test cases and those test cases' executions.
 
 ---

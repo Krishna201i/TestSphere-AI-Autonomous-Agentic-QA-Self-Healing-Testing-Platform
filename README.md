@@ -9,7 +9,7 @@
 [![Playwright](https://img.shields.io/badge/Engine-Playwright-2a6a46?style=for-the-badge&logo=playwright&logoColor=white)](https://playwright.dev/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-17402c?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/Dashboard-React-2a6a46?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
-[![Firebase](https://img.shields.io/badge/Auth%20%26%20DB-Firebase-17402c?style=for-the-badge&logo=firebase&logoColor=white)](https://firebase.google.com/)
+[![Supabase](https://img.shields.io/badge/Auth%20%26%20DB-Supabase-17402c?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2a6a46?style=for-the-badge)](LICENSE)
 
 <br/>
@@ -556,8 +556,8 @@ flowchart TB
     LLM[["🔗 LLM fallback chain\nGemini → Nemotron → Kimi → Groq"]]
     Engine["🎭 Playwright engine\nChromium · Firefox · WebKit\nbackend/engine/"]
     Ingest["📦 Codebase ingestion\nbackend/ingestion/"]
-    DB[("🗄️ Firestore or local JSON")]
-    Art[("🖼️ Artifacts\ndisk · S3 · GCS")]
+    DB[("🗄️ Supabase PostgreSQL or local JSON")]
+    Art[("🖼️ Artifacts\ndisk · Supabase Storage")]
     Mem[("🧬 Healing memory")]
     Site(("🌐 Your web app"))
 
@@ -584,14 +584,14 @@ flowchart TB
     class UI,GH,MCP,Site,LLM ext
 ```
 
-The repository has three parts: **`backend/`** (all Python — `pyproject.toml`, the dependency lock and tests live there, every Python command runs from it), **`frontend/`** (the dashboard) and **`docs/`**. Each has its own `Dockerfile`; [`docker-compose.yml`](docker-compose.yml), [`deploy/aws-ec2`](deploy/aws-ec2/README.md) and the Firestore rules stay at the root.
+The repository has three parts: **`backend/`** (all Python — `pyproject.toml`, the dependency lock and tests live there, every Python command runs from it), **`frontend/`** (the dashboard) and **`docs/`**. Each has its own `Dockerfile`; [`docker-compose.yml`](docker-compose.yml), [`deploy/aws-ec2`](deploy/aws-ec2/README.md) and the Supabase migrations ([`supabase/`](supabase/migrations)) stay at the root.
 
 ```
 frontend/  React dashboard ──────────────▶ backend/app/   FastAPI
                                              │  api/           REST endpoints
                                              │  pipeline/      runner, scheduler, verified deploy
                                              │  orchestration/ ties agents to the engine
-                                             │  database/      Store: Firestore, local JSON, memory
+                                             │  database/      Store: PostgreSQL (Supabase), local JSON, memory
                                              │  artifacts.py   screenshots, DOM snapshots, traces
                                              │  github.py  notify.py  netguard.py  http_hardening.py
                                              ▼
@@ -793,7 +793,7 @@ cd backend && python -m security http://127.0.0.1:8000/?q=x --active
 
 ## ⚙️ Configuration and deployment
 
-Production runs at **[testsphere.tech](https://testsphere.tech)** on one AWS EC2 instance (API + dashboard, a pipeline worker and Caddy for HTTPS; see [`deploy/aws-ec2`](deploy/aws-ec2/README.md)) with Firebase (Authentication and Firestore). After CI passes on `main`, the Deploy workflow publishes the images and the instance pulls them within a few minutes, checks health, and rolls back if the new version is unhealthy.
+Production runs at **[testsphere.tech](https://testsphere.tech)** on one AWS EC2 instance (API + dashboard, a pipeline worker and Caddy for HTTPS; see [`deploy/aws-ec2`](deploy/aws-ec2/README.md)) with Supabase (Auth, PostgreSQL and Storage for artifacts). After CI passes on `main`, the Deploy workflow publishes the images and the instance pulls them within a few minutes, checks health, and rolls back if the new version is unhealthy.
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'primaryColor':'#e4f1e8','primaryBorderColor':'#2a6a46','primaryTextColor':'#17402c','lineColor':'#2a6a46','clusterBkg':'#fbfaf7','clusterBorder':'#d6cfc5'}}}%%
@@ -806,9 +806,9 @@ flowchart LR
         Caddy["🔒 Caddy — HTTPS\ntestsphere.tech"] --> App["API + dashboard\nFastAPI · React build"]
         Worker["⚙️ Pipeline worker\nPIPELINE_EXECUTION=worker"]
     end
-    App <--> FB[("🔥 Firebase\nAuth · Firestore")]
+    App <--> FB[("⚡ Supabase\nAuth · PostgreSQL")]
     Worker <--> FB
-    App --> S3[("🪣 S3 / GCS\nartifacts")]
+    App --> S3[("🪣 Supabase Storage\nartifacts")]
     Worker --> S3
     CD -.->|health check fails| RB(["↩️ Automatic rollback"])
     User["👤 Browser"] --> Caddy
@@ -822,20 +822,20 @@ flowchart LR
 
 | Variable | Purpose |
 | --- | --- |
-| `FIREBASE_CREDENTIALS`, `FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN` | Database and sign-in |
+| `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` | Database, sign-in and artifact storage (Supabase) |
 | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_BASE_URL` | AI model (`mock` · `local` Ollama · any OpenAI-compatible `api`) |
 | `LLM_PROVIDER=chain`, `LLM_CHAIN`, `GEMINI_API_KEY`, `NVIDIA_API_KEY` (or `NVIDIA_NEMOTRON_API_KEY`, `NVIDIA_KIMI_API_KEY`), `GROQ_API_KEY` | Fallback chain: Gemini → Nemotron → Kimi → Groq by default; `python -m agents.llm.check` tests every provider |
 | `LLM_CONCURRENCY` | Calls at once per provider, e.g. `gemini=3,groq=4,nvidia-kimi=2` (default 3 each) |
 | `SECURITY_SCAN_ALLOWED_HOSTS` | Hosts the scanner may contact |
 | `SECURITY_ACTIVE_SCAN` | Enable DAST probes (off by default) |
 | `REQUIRE_DOMAIN_VERIFICATION` | Domain ownership check for active scans (`auto` / `on` / `off`) |
-| `ARTIFACT_STORE=s3` (or `gcs`), `ARTIFACT_BUCKET` | Store screenshots and traces in S3 or GCS |
+| `ARTIFACT_STORE=supabase`, `ARTIFACT_BUCKET` | Store screenshots and traces in Supabase Storage |
 | `TOKEN_ENCRYPTION_KEY` | Encrypts connected GitHub tokens (required when hosted) |
 | `PIPELINE_EXECUTION=worker` | Move pipeline runs to a separate worker service |
 | `DASHBOARD_URL` | Base URL for Slack alerts and GitHub commit statuses |
 | `DOMAIN`, `ALSO_SERVE` (server's `deploy/aws-ec2/.env`) | The site's domain, with a free HTTPS certificate, and more names for the same site (`www.` redirects to it) |
 
-Full reference — every setting, the two Docker images, the worker, Firestore rules and indexes, and CI — in the [Deployment & Operations Guide](docs/deployment-operations.md).
+Full reference — every setting, the two Docker images, the worker, the database schema, and CI — in the [Deployment & Operations Guide](docs/deployment-operations.md).
 
 ---
 
@@ -848,7 +848,7 @@ Full reference — every setting, the two Docker images, the worker, Firestore r
 ![Playwright](https://img.shields.io/badge/Playwright-17402c?style=flat-square&logo=playwright&logoColor=white)
 ![React](https://img.shields.io/badge/React-2a6a46?style=flat-square&logo=react&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-17402c?style=flat-square&logo=vite&logoColor=white)
-![Firebase](https://img.shields.io/badge/Firebase-2a6a46?style=flat-square&logo=firebase&logoColor=white)
+![Supabase](https://img.shields.io/badge/Supabase-2a6a46?style=flat-square&logo=supabase&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-17402c?style=flat-square&logo=docker&logoColor=white)
 ![nginx](https://img.shields.io/badge/nginx-2a6a46?style=flat-square&logo=nginx&logoColor=white)
 ![Caddy](https://img.shields.io/badge/Caddy-17402c?style=flat-square&logo=caddy&logoColor=white)
@@ -875,7 +875,7 @@ Full reference — every setting, the two Docker images, the worker, Firestore r
 | [🩹 Self-healing & orchestration](docs/self-healing-orchestration.md) | Healing decisions, healing memory, recovery policy |
 | [🔌 Integration guide](docs/integration-guide.md) | GitHub, GitLab, Bitbucket, Slack, webhooks |
 | [🤝 MCP server](docs/mcp-server.md) | Let your coding agent query and drive TestSphere |
-| [🚢 Deployment & operations](docs/deployment-operations.md) | Every setting, Docker images, worker, Firestore, CI |
+| [🚢 Deployment & operations](docs/deployment-operations.md) | Every setting, Docker images, worker, Supabase, CI |
 | [📏 Healing benchmark](docs/healing-benchmark.md) | 277 cases, methodology, per-mutation breakdown |
 | [📏 Test Studio benchmark](docs/studio-eval.md) | 15 instructions, 19 bugs, held-out evaluation |
 | [📏 Load test](docs/load-test.md) | Throughput, latency, concurrent runs, sizing guide |

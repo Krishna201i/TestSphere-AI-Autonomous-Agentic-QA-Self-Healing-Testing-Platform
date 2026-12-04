@@ -5,10 +5,10 @@ Store the backend's secrets in SSM Parameter Store, encrypted, for the EC2 serve
     python deploy/aws-ec2/store-secrets.py --env-file path/to/.env
     python deploy/aws-ec2/store-secrets.py --env-file render.env --all   # every setting in the file
     python deploy/aws-ec2/store-secrets.py --env-file render.env --only TOKEN_ENCRYPTION_KEY,LLM_TIMEOUT
+    python deploy/aws-ec2/store-secrets.py --remove-retired   # delete the old Firebase settings from SSM
 
-Reads the keys below from the .env file (FIREBASE_CREDENTIALS may be a path to
-the service-account JSON or the JSON itself) and writes each one as a
-SecureString under /testsphere/.  With --all, every setting in the file is
+Reads the keys below from the .env file and writes each one as a SecureString
+under /testsphere/.  With --all, every setting in the file is
 stored except those the server sets itself (SERVER_SET) and hosting-specific
 ones, e.g. to move a previous host's environment over.  Values are handed to
 the AWS CLI in a temporary file, never on its command line, and are never
@@ -18,7 +18,6 @@ printed.  Run it again after changing a key; then rerun fetch-env.sh on the serv
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import shutil
@@ -27,7 +26,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-KEYS = ["FIREBASE_CREDENTIALS", "FIREBASE_WEB_API_KEY", "LLM_PROVIDER", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
+KEYS = ["DATABASE_URL", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SECRET_KEY", "TOKEN_ENCRYPTION_KEY",
+        "LLM_PROVIDER", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
         # LLM_PROVIDER=chain: the fallback chain's order and each provider's key
         "LLM_CHAIN", "NVIDIA_API_KEY", "NVIDIA_KIMI_API_KEY", "NVIDIA_GEMMA_API_KEY", "NVIDIA_NEMOTRON_API_KEY",
         "GROQ_API_KEY",
@@ -36,6 +36,9 @@ KEYS = ["FIREBASE_CREDENTIALS", "FIREBASE_WEB_API_KEY", "LLM_PROVIDER", "LLM_API
 SERVER_SET = {"APP_ENV", "PORT", "PIPELINE_EXECUTION", "ENGINE_MAX_BROWSERS", "CORS_ORIGINS", "DASHBOARD_URL",
               "LOG_FORMAT", "DATABASE_BACKEND", "LOCAL_DB_PATH", "ARTIFACTS_DIR", "PYTHON_VERSION", "NODE_VERSION",
               "VITE_API_URL", "BACKEND_HOST", "BACKEND_PORT", "DEBUG"}
+# Settings of the Firebase era: --remove-retired deletes them from SSM once the
+# server runs on Supabase (fetch-env.sh copies everything under /testsphere/)
+RETIRED = ["FIREBASE_CREDENTIALS", "FIREBASE_WEB_API_KEY", "FIREBASE_AUTH_DOMAIN", "FIREBASE_PROJECT_ID"]
 STANDARD_TIER_LIMIT = 4096
 
 
@@ -55,21 +58,27 @@ def main() -> int:
     parser.add_argument("--region", default="ap-southeast-2")
     parser.add_argument("--all", action="store_true", help="store every setting in the file, not only KEYS")
     parser.add_argument("--only", default="", help="comma-separated names: store just these settings from the file")
+    parser.add_argument("--remove-retired", action="store_true",
+                        help=f"delete the Firebase-era settings ({', '.join(RETIRED)}) from SSM, and store nothing")
     args = parser.parse_args()
 
     # On PATH, else where the AWS CLI's Windows per-user installer puts it
     aws = shutil.which("aws") or str(Path.home() / "AppData/Local/Programs/Amazon/AWSCLIV2/aws.exe")
+    if args.remove_retired:
+        for key in RETIRED:
+            result = subprocess.run(
+                [aws, "ssm", "delete-parameter", "--profile", args.profile, "--region", args.region,  # nosemgrep: dangerous-subprocess-use-tainted-env-args - an argument list (no shell), fixed names
+                 "--name", f"/testsphere/{key}"], capture_output=True, text=True, check=False)
+            if result.returncode == 0:
+                print(f"{key}: deleted")
+            elif "ParameterNotFound" in result.stderr:
+                print(f"{key}: not there")
+            else:
+                print(f"{key}: FAILED: {result.stderr.strip()[:300]}")
+                return 1
+        print("Now rerun fetch-env.sh on the server.")
+        return 0
     env = read_env(Path(args.env_file))
-    creds = env.get("FIREBASE_CREDENTIALS", "")
-    if creds and not creds.lstrip().startswith("{"):
-        if Path(creds).is_file():
-            creds = Path(creds).read_text(encoding="utf-8")
-        else:  # e.g. a Render Secret File name: nothing here to copy
-            print(f"FIREBASE_CREDENTIALS: {creds!r} is not a file here, skipped")
-            env.pop("FIREBASE_CREDENTIALS")
-            creds = ""
-    if creds:
-        env["FIREBASE_CREDENTIALS"] = json.dumps(json.loads(creds), separators=(",", ":"))
 
     keys = KEYS
     if args.only:

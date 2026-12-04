@@ -155,7 +155,7 @@ def test_only_a_finished_run_of_ones_own_has_a_report(monkeypatch):
     # Signed in, as in production (with sign-in off the one local user owns everything)
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
     monkeypatch.setattr(auth, "verify_token", lambda token: {
-        "uid": token.removeprefix("token-"), "email": f"{token}@example.com", "firebase": {"sign_in_provider": "password"}})
+        "sub": token.removeprefix("token-"), "email": f"{token}@example.com", "app_metadata": {"provider": "email"}})
     client = TestClient(app)
     alice, bob = {"Authorization": "Bearer token-alice"}, {"Authorization": "Bearer token-bob"}
 
@@ -192,7 +192,7 @@ def _signed_in(monkeypatch):
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
     monkeypatch.setattr(settings, "DASHBOARD_URL", "https://testsphere.example")
     monkeypatch.setattr(auth, "verify_token", lambda token: {
-        "uid": token.removeprefix("token-"), "email": f"{token}@example.com", "firebase": {"sign_in_provider": "password"}})
+        "sub": token.removeprefix("token-"), "email": f"{token}@example.com", "app_metadata": {"provider": "email"}})
     return TestClient(app), {"Authorization": "Bearer token-alice"}, {"Authorization": "Bearer token-bob"}
 
 

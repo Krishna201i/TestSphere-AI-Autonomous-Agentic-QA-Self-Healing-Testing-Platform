@@ -135,7 +135,7 @@ def test_worker_mode_requires_a_shared_database(monkeypatch):
     monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "worker")
     monkeypatch.setattr(settings, "DATABASE_BACKEND", "local")
     assert "share" in startup_safety_problem()
-    monkeypatch.setattr(settings, "DATABASE_BACKEND", "firestore")
+    monkeypatch.setattr(settings, "DATABASE_BACKEND", "postgres")
     assert startup_safety_problem() is None
 
 
