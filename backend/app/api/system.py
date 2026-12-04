@@ -75,15 +75,20 @@ def _privacy_facts() -> dict[str, Any]:
 
 def _llm_facts(llm: LLMConfig) -> dict[str, Any]:
     """The model in use; for the fallback chain, each provider in order and how long it is benched."""
+    from agents.llm import telemetry
+
+    stats = telemetry.stats()
     if llm.provider != "chain":
-        return {"provider": llm.provider, "model": llm.model, "configured": llm.is_configured}
+        return {"provider": llm.provider, "model": llm.model, "configured": llm.is_configured,
+                "stats": stats.get(llm.provider)}
     from agents.llm.config import chain_links
     from agents.llm.providers.chain import benched_for
 
     links = chain_links()
     return {"provider": "chain", "model": " -> ".join(link.model for link in links) or None,
             "configured": bool(links),
-            "chain": [{"name": link.name, "model": link.model, "benched_seconds": round(benched_for(link.name))}
+            "chain": [{"name": link.name, "model": link.model, "benched_seconds": round(benched_for(link.name)),
+                       "stats": stats.get(link.name)}
                       for link in links]}
 
 

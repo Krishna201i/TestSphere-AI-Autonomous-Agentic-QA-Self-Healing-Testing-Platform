@@ -91,6 +91,7 @@ class LLMUsage(BaseModel):
 
     prompt_tokens: int = Field(default=0, description="Tokens in the prompt.")
     completion_tokens: int = Field(default=0, description="Tokens in the completion.")
+    reasoning_tokens: int = Field(default=0, description="Tokens the model spent thinking, when it reports them.")
 
     @property
     def total_tokens(self) -> int:

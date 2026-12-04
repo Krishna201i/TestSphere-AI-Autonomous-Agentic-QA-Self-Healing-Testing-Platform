@@ -1,0 +1,106 @@
+"""Telemetry: every model call is logged and measured. No network."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from agents.llm import telemetry
+from agents.llm.config import LLMConfig
+from agents.llm.exceptions import LLMRateLimitError
+from agents.llm.providers.api import APIProvider
+from agents.llm.schemas import LLMRequest
+from agents.llm.telemetry import CallRecord
+from app import auth
+from app.config import settings
+from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def clean():
+    telemetry.reset()
+    yield
+    telemetry.reset()
+
+
+def _provider(handler) -> APIProvider:
+    config = LLMConfig(provider="api", api_key="sk-test", model="m", max_retries=0)
+    return APIProvider(config, transport=httpx.MockTransport(handler), label="groq")
+
+
+def _body(**extra) -> dict:
+    return {"model": "m", "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}], **extra}
+
+
+def _call(provider: APIProvider):
+    return asyncio.run(provider.generate(LLMRequest(prompt="hello")))
+
+
+def test_every_call_is_logged_with_its_tokens(caplog):
+    usage = {"prompt_tokens": 50, "completion_tokens": 20, "completion_tokens_details": {"reasoning_tokens": 700}}
+    provider = _provider(lambda r: httpx.Response(200, json=_body(usage=usage)))
+    with caplog.at_level(logging.INFO, logger="testsphere.llm"):
+        _call(provider)
+    lines = [r.getMessage() for r in caplog.records if r.name == "testsphere.llm"]
+    assert len(lines) == 1
+    for part in ("provider=groq", "prompt=50", "reasoning=700", "answer=20", "finish=stop", "outcome=ok"):
+        assert part in lines[0]
+
+
+def test_a_failed_call_is_logged_with_its_error_name(caplog):
+    provider = _provider(lambda r: httpx.Response(429, json={"error": {"message": "slow down"}}))
+    with caplog.at_level(logging.INFO, logger="testsphere.llm"), pytest.raises(LLMRateLimitError):
+        _call(provider)
+    assert "outcome=LLMRateLimitError" in caplog.text
+
+
+def test_a_response_without_usage_is_recorded_as_zeros(caplog):
+    provider = _provider(lambda r: httpx.Response(200, json=_body()))
+    with caplog.at_level(logging.INFO, logger="testsphere.llm"):
+        _call(provider)
+    assert "prompt=0 reasoning=0 answer=0" in caplog.text
+
+
+def test_a_cancelled_call_is_not_recorded():
+    async def hang(request):
+        await asyncio.sleep(10)
+
+    async def run():
+        task = asyncio.create_task(_provider(hang).generate(LLMRequest(prompt="hello")))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert telemetry.stats() == {}
+
+
+def test_stats_give_success_rate_and_latency_percentiles():
+    for ms in range(1, 21):
+        telemetry.record(CallRecord("groq", "m", ms * 100, 0, 0, 0, "stop", "ok"))
+    telemetry.record(CallRecord("groq", "m", 50, 0, 0, 0, "stop", "LLMTimeoutError"))
+    s = telemetry.stats()["groq"]
+    assert s["calls"] == 21 and round(s["ok_rate"], 2) == 0.95 and s["p90_ms"] == 1800
+
+
+def test_p90_needs_ten_successful_calls():
+    for _ in range(9):
+        telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
+    assert telemetry.p90_ms("groq") is None
+    telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
+    assert telemetry.p90_ms("groq") == 100
+
+
+def test_signed_in_system_info_shows_provider_stats(monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setenv("LLM_PROVIDER", "chain")
+    monkeypatch.setenv("GROQ_API_KEY", "gq")
+    telemetry.record(CallRecord("groq", "m", 100, 0, 0, 0, "stop", "ok"))
+    chain = TestClient(app).get("/api/system", headers={"Authorization": "Bearer t"}).json()["llm"]["chain"]
+    assert chain[0]["name"] == "groq" and chain[0]["stats"]["calls"] == 1

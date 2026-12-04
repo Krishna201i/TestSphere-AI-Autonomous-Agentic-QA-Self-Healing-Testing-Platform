@@ -33,6 +33,7 @@ It is never logged or included in exception messages.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import re
@@ -40,11 +41,13 @@ import time
 
 import httpx
 
+from agents.llm import telemetry
 from agents.llm.client import LLMClient
 from agents.llm.config import LLMConfig
 from agents.llm.exceptions import (
     LLMAuthenticationError,
     LLMConnectionError,
+    LLMError,
     LLMProviderError,
     LLMRateLimitError,
     LLMRequestValidationError,
@@ -224,6 +227,7 @@ class APIProvider(LLMClient):
             usage=LLMUsage(
                 prompt_tokens=usage.get("prompt_tokens", 0) or 0,
                 completion_tokens=usage.get("completion_tokens", 0) or 0,
+                reasoning_tokens=((usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0),
             ),
             finish_reason=finish_reason,
         )
@@ -231,7 +235,7 @@ class APIProvider(LLMClient):
     # ── Core Generate ─────────────────────────────────────────
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
-        """Send the request to the chat-completions endpoint.
+        """Send the request to the chat-completions endpoint, measuring the call.
 
         Raises
         ------
@@ -240,6 +244,26 @@ class APIProvider(LLMClient):
         LLMResponseError
             See the module docstring for the mapping.
         """
+        start = time.monotonic()
+        outcome, result = "ok", None
+        try:
+            result = await self._generate(request)
+            return result
+        except LLMError as exc:
+            outcome = type(exc).__name__
+            raise
+        except asyncio.CancelledError:
+            outcome = ""  # a cancelled hedge is not a failure: not recorded
+            raise
+        finally:
+            if outcome:
+                usage = result.usage if result else LLMUsage()
+                telemetry.record(telemetry.CallRecord(
+                    self._label, self._config.model, round((time.monotonic() - start) * 1000),
+                    usage.prompt_tokens, usage.reasoning_tokens, usage.completion_tokens,
+                    result.finish_reason if result else "error", outcome))
+
+    async def _generate(self, request: LLMRequest) -> LLMResponse:
         start_time = time.monotonic()
         headers = {"Content-Type": "application/json"}
         if self._config.api_key:  # local servers usually need none
