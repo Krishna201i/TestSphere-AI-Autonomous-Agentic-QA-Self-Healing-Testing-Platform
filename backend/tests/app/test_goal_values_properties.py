@@ -11,6 +11,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from app.services.url_analyzer import NOT_A_USERNAME
 from app.services.url_analyzer import URLAnalyzerService as U
 
 # What a password token may hold in a goal: no spaces, quotes, commas or semicolons
@@ -19,7 +20,10 @@ from app.services.url_analyzer import URLAnalyzerService as U
 _PW_CHARS = "".join(c for c in string.printable if c not in string.whitespace + "\"',;")
 passwords = st.text(_PW_CHARS, min_size=1, max_size=40).filter(
     lambda p: not p.endswith(".") and p[0] not in ":=" and p.lower() != "is")
-usernames = st.from_regex(r"[A-Za-z][\w.+-]{0,20}", fullmatch=True)
+# A user name that is itself a goal keyword or glue word ("username is and password 0",
+# "sign in as login with password: 0") reads either way: the parser leaves those out
+_KEYWORD_USERS = NOT_A_USERNAME | {"pass", "user", "username", "login", "email"}
+usernames = st.from_regex(r"[A-Za-z][\w.+-]{0,20}", fullmatch=True).filter(lambda u: u.lower() not in _KEYWORD_USERS)
 _KEYWORDS = ("Pass", "password", "User", "username", "login", "Email", "name", "confirm", "is")
 
 
@@ -41,6 +45,7 @@ def test_a_user_and_password_pair_round_trips(user, password):
 @given(user=usernames, password=passwords | _with_keywords(st.text(string.ascii_letters + string.digits, max_size=6)))
 @example(user="student", password="Pass-word-9")
 @example(user="ann", password="My-User-9")
+@example(user="ISA", password="0")  # a user name starting with a keyword is still a user name
 def test_keyword_values_round_trip(user, password):
     for goal in (f"log in with username {user} and password {password}",
                  f"sign in as {user} with password: {password}",

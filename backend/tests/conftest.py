@@ -3,6 +3,14 @@
 import os
 
 import pytest
+from hypothesis import settings as hypothesis_settings
+
+# Property tests: on a developer's machine Hypothesis explores new inputs every run
+# (and keeps what fails in .hypothesis/); in CI the same examples run every time, so
+# a pull request never fails on an input no earlier run tried
+hypothesis_settings.register_profile("ci", derandomize=True, print_blob=True)
+if os.environ.get("CI"):
+    hypothesis_settings.load_profile("ci")
 
 # Never read the developer's .env: its LLM key would send tests to a real,
 # billed model, and its database settings to the real database.  Tests run

@@ -111,6 +111,9 @@ _HIDDEN = re.compile(rf"(?:^|\s){HIDDEN_MARK}(?=[\s=/>]|$)", re.IGNORECASE)
 # Between a goal's keyword and its value: "is", "=", ":" or a space, never
 # nothing ("x-Password-1" holds no "password" keyword with the value "-1")
 _SEP = r"(?:\s*(?:\bis\b|=|:)\s*|\s+)"
+# Glue words a goal puts where a user name would go ("username is ...", "as ... with"):
+# never read as the user name itself
+NOT_A_USERNAME = frozenset({"and", "with", "password", "is"})
 # A quoted text right after one of those keywords is that keyword's value
 _VALUE_KEYWORD_BEFORE = re.compile(
     rf"\b(?:pass(?:word)?|user ?name|user|login|e-?mail|confirm(?:ation)?|name){_SEP}$", re.IGNORECASE)
@@ -804,7 +807,7 @@ class URLAnalyzerService:
         user = re.search(rf"\b(?:user ?name|user|login|e-?mail){_SEP}[\"']?([\w.@+-]+)", text, re.IGNORECASE) \
             or re.search(r"\b(?:log ?in|sign ?in)\s+as\s+[\"']?([\w.@+-]+)", text, re.IGNORECASE) \
             or re.search(r"\bas\s+[\"']?([\w.@+-]+)\s+(?:with|and)\s+pass", text, re.IGNORECASE)
-        if user and user.group(1).lower() not in ("and", "with", "password", "is"):
+        if user and user.group(1).lower() not in NOT_A_USERNAME:
             values["username"] = user.group(1)
             text = claim(user)
         if "username" not in values:
