@@ -12,16 +12,17 @@ statically (committed secrets, committed .env files, debug flags).
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
-import tomllib
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
+
+from ingestion import manifest
 
 SKIP_DIRS = {
     ".git", "node_modules", "venv", ".venv", "env", "__pycache__", "dist", "build", ".next",
@@ -536,47 +537,50 @@ def _auth_risks(text: str, rel: str) -> list[Risk]:
     return risks[:20]
 
 
+def _requirement_name(entry: str) -> str:
+    """``Flask[async]>=2.0 ; python_version>'3'`` -> ``Flask``."""
+    return re.split(r"[<>=!~\[;\s]", entry.strip(), maxsplit=1)[0]
+
+
+def _python_dependencies(data: dict[str, Any]) -> set[str]:
+    """Dependency names in a pyproject.toml: PEP 621, its extras, PEP 735 groups (uv, pdm) and Poetry."""
+    project = manifest.table(data, "project")
+    entries = manifest.strings(project.get("dependencies"))
+    for extra in manifest.table(project, "optional-dependencies").values():
+        entries += manifest.strings(extra)
+    for group in manifest.table(data, "dependency-groups").values():
+        entries += manifest.strings(group)
+    names = {name.lower() for name in map(_requirement_name, entries) if name}
+    poetry = manifest.table(data, "tool", "poetry")
+    tables = [manifest.table(poetry, "dependencies"), manifest.table(poetry, "dev-dependencies"),
+              *(manifest.table(g, "dependencies") for g in manifest.table(poetry, "group").values())]
+    return names | {n.lower() for t in tables for n in t if n.lower() != "python"}
+
+
 def _dependencies(root: Path) -> dict[str, list[str]]:
     deps: dict[str, set[str]] = {}
 
     for pkg in [root / "package.json", *root.glob("*/package.json")]:
-        try:
-            data = json.loads(pkg.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        names = {**data.get("dependencies", {}), **data.get("devDependencies", {})}
-        deps.setdefault("npm", set()).update(names)
+        data = manifest.read_json(pkg)
+        if data is not None:
+            names = {*manifest.table(data, "dependencies"), *manifest.table(data, "devDependencies")}
+            deps.setdefault("npm", set()).update(names)
 
     for req in [root / "requirements.txt", *root.glob("*/requirements.txt")]:
         try:
-            for line in req.read_text(encoding="utf-8").splitlines():
-                name = re.split(r"[<>=!~\[;\s]", line.strip(), maxsplit=1)[0]
-                if name and not name.startswith(("#", "-")):
-                    deps.setdefault("pip", set()).add(name.lower())
-        except OSError:
+            lines = req.read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError):  # missing, or not UTF-8
             continue
+        for line in lines:
+            name = _requirement_name(line)
+            if name and not name.startswith(("#", "-")):
+                deps.setdefault("pip", set()).add(name.lower())
 
     pyproject = root / "pyproject.toml"
     if pyproject.is_file():
-        try:
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-            project = data.get("project", {})
-            entries = list(project.get("dependencies", []))
-            for extra in project.get("optional-dependencies", {}).values():
-                entries += extra
-            for group in data.get("dependency-groups", {}).values():  # PEP 735 (uv, pdm)
-                entries += [e for e in group if isinstance(e, str)]
-            for entry in entries:
-                name = re.split(r"[<>=!~\[;\s]", entry.strip(), maxsplit=1)[0]
-                if name:
-                    deps.setdefault("pip", set()).add(name.lower())
-            poetry = data.get("tool", {}).get("poetry", {})
-            tables = [poetry.get("dependencies", {}), poetry.get("dev-dependencies", {}),
-                      *(g.get("dependencies", {}) for g in poetry.get("group", {}).values())]
-            for table in tables:
-                deps.setdefault("pip", set()).update(n.lower() for n in table if n.lower() != "python")
-        except (OSError, tomllib.TOMLDecodeError):
-            pass
+        data = manifest.read_toml(pyproject)
+        if data is not None:
+            deps.setdefault("pip", set()).update(_python_dependencies(data))
 
     gomod = root / "go.mod"
     if gomod.is_file():
@@ -610,15 +614,11 @@ _ENTRY_NAMES = {"main.py", "app.py", "manage.py", "wsgi.py", "asgi.py", "server.
 
 def _entry_points(root: Path, files: list[Path], rel) -> list[str]:
     entries = [rel(p) for p in files if p.name in _ENTRY_NAMES and rel(p).count("/") <= 3]
-    pkg = root / "package.json"
-    if pkg.is_file():
-        try:
-            data = json.loads(pkg.read_text(encoding="utf-8"))
-            if data.get("main"):
-                entries.append(f"package.json main: {data['main']}")
-            for script in ("start", "dev"):
-                if data.get("scripts", {}).get(script):
-                    entries.append(f"npm run {script}: {data['scripts'][script]}")
-        except (OSError, ValueError):
-            pass
+    data = manifest.read_json(root / "package.json") or {}
+    if data.get("main"):
+        entries.append(f"package.json main: {data['main']}")
+    scripts = manifest.table(data, "scripts")
+    for script in ("start", "dev"):
+        if scripts.get(script):
+            entries.append(f"npm run {script}: {scripts[script]}")
     return sorted(dict.fromkeys(entries))[:25]

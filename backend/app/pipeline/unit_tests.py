@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from app.config import settings
+from ingestion import manifest
 
 logger = logging.getLogger("testsphere.unit_tests")
 
@@ -139,10 +140,7 @@ def plan_for(root: Path) -> Plan | None:
     """The test plan for the checkout at *root*, or None when it has no tests we can run."""
     pkg = root / "package.json"
     if pkg.is_file():
-        try:
-            script = (json.loads(pkg.read_text(encoding="utf-8")).get("scripts") or {}).get("test") or ""
-        except (ValueError, OSError):
-            script = ""
+        script = manifest.text(manifest.table(manifest.read_json(pkg), "scripts").get("test"))
         if script and "no test specified" not in script:
             if (root / "pnpm-lock.yaml").is_file():
                 pm, install = "pnpm", "corepack pnpm install --frozen-lockfile"
