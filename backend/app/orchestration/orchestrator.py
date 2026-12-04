@@ -479,6 +479,28 @@ def _dashboard_summary(state: AgentState | None, workflow_id: str, status: str) 
     return summary
 
 
+def _keep_targets(db: Store, test_case: Any, execution_id: int, engine_plan: EngineTestPlan, shown_plan: EngineTestPlan,
+                  shown_result: EngineTestResult, passed: bool) -> None:
+    """Keep the targets' fingerprints and fallbacks on the test case (without heals a
+    reviewer rejected), and write sure heals back into its steps where it allows that."""
+    targets = drop_rejected(collect_learned_targets(engine_plan, shown_plan, shown_result), rejected_heals(test_case))
+    changes: dict[str, Any] = {}
+    sure = _sure_heals(shown_result) if passed and _writes_back(test_case) else []
+    if sure:
+        description, targets = write_back_heals(test_case.get("description"), targets, sure)
+        if description is not None:
+            history = list(test_case.get("locator_history") or [])
+            history += [{"from": old, "to": new, "execution_id": execution_id,
+                         "at": datetime.now(UTC).isoformat()} for old, new in sure]
+            changes.update(description=description, version=int(test_case.get("version") or 1) + 1,
+                           locator_history=history[-MAX_LOCATOR_HISTORY:])
+            logger.info("Test case #%s: wrote back healed locator(s) %s", test_case.id, sure)
+    if targets != (test_case.get("healing_targets") or []):
+        changes["healing_targets"] = targets
+    if changes:
+        db.update(TEST_CASES, test_case.id, **changes)
+
+
 class PlatformWorkflowOrchestrator:
     """Coordinates test execution runs with AI failure diagnosis and self-healing."""
 
@@ -838,11 +860,17 @@ class PlatformWorkflowOrchestrator:
         - the targets' fingerprints and fallback locators, on the test case,
           so the next run of it can heal a broken locator in the engine.
         """
-        memory = self.ai_orchestrator.memory
-        test_id = m1_test_case.test_id
         passed = final_status in (TestExecutionStatus.PASSED.value, TestExecutionStatus.HEALED.value)
+        self._record_execution(m1_test_case, execution_id, shown_result, final_status, error_msg, duration_ms, passed)
+        self._learn_steps(m1_test_case.test_id, execution_id, engine_plan, shown_plan, shown_result, passed, ai_heal)
+        _keep_targets(db, test_case, execution_id, engine_plan, shown_plan, shown_result, passed)
+
+    def _record_execution(self, m1_test_case: Member1TestCase, execution_id: int, shown_result: EngineTestResult,
+                          final_status: str, error_msg: str | None, duration_ms: int, passed: bool) -> None:
+        """The run in the pass/fail history diagnosis reads."""
+        test_id = m1_test_case.test_id
         failed_step = next((st for st in shown_result.steps if st.status == StepStatus.FAILED), None)
-        memory.store_execution(TestExecutionRecord(
+        self.ai_orchestrator.memory.store_execution(TestExecutionRecord(
             execution_id=f"exec-{execution_id}",
             test_id=test_id,
             test_name=m1_test_case.name or test_id,
@@ -856,6 +884,10 @@ class PlatformWorkflowOrchestrator:
             metadata={"execution_id": execution_id, "status": final_status},
         ))
 
+    def _learn_steps(self, test_id: str, execution_id: int, engine_plan: EngineTestPlan, shown_plan: EngineTestPlan,
+                     shown_result: EngineTestResult, passed: bool, ai_heal: tuple[str, str] | None) -> None:
+        """The element each passing step acted on, and each heal the engine made in a run that passed."""
+        memory = self.ai_orchestrator.memory
         previous_url = shown_plan.base_url
         for original, step, step_res in zip(engine_plan.steps, shown_plan.steps, shown_result.steps, strict=False):
             if (step_res.status == StepStatus.PASSED and step.target is not None and step.target.fingerprint is not None
@@ -880,23 +912,6 @@ class PlatformWorkflowOrchestrator:
                     metadata={"source": "engine", "strategy": step_res.healing.strategy_used},
                 ))
             previous_url = step_res.page_url or previous_url
-
-        targets = drop_rejected(collect_learned_targets(engine_plan, shown_plan, shown_result), rejected_heals(test_case))
-        changes: dict[str, Any] = {}
-        sure = _sure_heals(shown_result) if passed and _writes_back(test_case) else []
-        if sure:
-            description, targets = write_back_heals(test_case.get("description"), targets, sure)
-            if description is not None:
-                history = list(test_case.get("locator_history") or [])
-                history += [{"from": old, "to": new, "execution_id": execution_id,
-                             "at": datetime.now(UTC).isoformat()} for old, new in sure]
-                changes.update(description=description, version=int(test_case.get("version") or 1) + 1,
-                               locator_history=history[-MAX_LOCATOR_HISTORY:])
-                logger.info("Test case #%s: wrote back healed locator(s) %s", test_case.id, sure)
-        if targets != (test_case.get("healing_targets") or []):
-            changes["healing_targets"] = targets
-        if changes:
-            db.update(TEST_CASES, test_case.id, **changes)
 
     @staticmethod
     def _remember_element(memory: MemoryStore, record: Any) -> None:
