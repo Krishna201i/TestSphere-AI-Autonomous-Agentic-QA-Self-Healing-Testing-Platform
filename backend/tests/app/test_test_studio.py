@@ -293,6 +293,8 @@ def test_run_starts_a_pipeline_run_of_only_that_test(client, project, monkeypatc
     assert run["test_case_id"] == saved["id"] and run["status"] == "queued"
     assert run["project_id"] == project["id"] and run["trigger_detail"] == "Saved test: Sign in"
     assert [r["id"] for r in client.get(f"/api/pipelines/runs?project_id={project['id']}").json()] == [run["id"]]  # in Runs
+    # The saved test's row links to its newest run
+    assert client.get(f"/projects/{project['id']}/studio/tests").json()[0]["last_run_id"] == run["id"]
     # One run at a time per project, as for the whole pipeline
     assert client.post(f"/projects/{project['id']}/studio/tests/{saved['id']}/run").status_code == 409
 

@@ -144,6 +144,7 @@ def _view(db: Store, tc: Record) -> dict[str, Any]:
         "id": tc["id"], "name": tc.get("name"), "version": tc.get("version") or 1,
         "quarantined": bool(tc.get("quarantined")), "created_at": tc.get("created_at"),
         "updated_at": tc.get("updated_at"), "instruction": data.get("instruction"),
+        "last_run_id": tc.get("last_run_id"),
         "start_url": data.get("start_url"), "steps": data.get("steps") or [],
         "last_result": ({"execution_id": last[0]["id"], "status": last[0].get("status"),
                          "finished_at": last[0].get("completed_at")} if last else None),
@@ -280,8 +281,11 @@ async def run_studio_test(project_id: int, test_id: int, db: Store = Depends(get
     actor = await asyncio.to_thread(actor_for, user, None)
     await asyncio.to_thread(_ensure_startable, db, project)
     # start_run stays on the event loop, where it schedules the run (inline mode)
-    return start_run(db, project, trigger="manual", actor=actor, detail=f"Saved test: {tc['name']}",
-                     test_case_id=tc["id"])
+    run = start_run(db, project, trigger="manual", actor=actor, detail=f"Saved test: {tc['name']}",
+                    test_case_id=tc["id"])
+    # On the test, so its row links to the run without a query per row
+    await asyncio.to_thread(db.update, TEST_CASES, tc["id"], last_run_id=run["id"])
+    return run
 
 
 @router.delete("/projects/{project_id}/studio/tests/{test_id}", status_code=status.HTTP_204_NO_CONTENT)
