@@ -405,6 +405,80 @@ def _first_error(result: EngineTestResult, default: str) -> str:
     return getattr(result, "error_message", None) or (getattr(failed_step, "error", None) if failed_step else None) or default
 
 
+def _description_json(test_case: Any) -> Any:
+    """The test's description as JSON, or None (no description, or plain text: no stored steps)."""
+    if not test_case.description:
+        return None
+    try:
+        return json.loads(test_case.description)
+    except ValueError:
+        return None
+
+
+def _stored_steps(desc_obj: Any, base_url: str) -> tuple[list[Member1TestStep], list[Assertion], dict[str, Any] | None]:
+    """The stored steps and assertions in a description (a list, or ``{"steps": [...]}``) and
+    its analysis.  Raises TypeError, ValueError or AttributeError when the steps are unreadable."""
+    analysis = desc_obj.get("analysis") if isinstance(desc_obj, dict) else None
+    raw_steps = desc_obj.get("steps", []) if isinstance(desc_obj, dict) else desc_obj
+    if not isinstance(raw_steps, list):
+        return [], [], analysis
+    steps, assertions = parse_stored_steps(raw_steps, base_url)
+    return steps, assertions, analysis
+
+
+def _engine_heal_note(result: EngineTestResult) -> str:
+    """The locators the engine healed mid-run, for the execution's message."""
+    return "; ".join(
+        f"Self-healed {st.healing.original_locator} -> {st.healing.selected_locator} "
+        f"({st.healing.strategy_used}, confidence {st.healing.confidence:.2f})"
+        for st in result.steps
+        if st.status == StepStatus.HEALED and st.healing
+    )
+
+
+def _reviewer_veto(test_case: Any, status: str, error_msg: str | None, shown_result: EngineTestResult,
+                   ai_heal: tuple[str, str] | None) -> tuple[str, str | None]:
+    """A heal a reviewer rejected (it reached the wrong element) never passes a test."""
+    blocked = rejected_heals(test_case)
+    refused = [(old, new) for old, new in _heals_used(shown_result, ai_heal) if old in blocked]
+    if status == TestExecutionStatus.HEALED.value and refused:
+        old, new = refused[0]
+        return TestExecutionStatus.FAILED.value, (f"{old} is gone. Self-healing found {new}, but a reviewer rejected "
+                                                  "healing this step: update the test's step for this element.")
+    return status, error_msg
+
+
+def _browser_missing(status: str, error_msg: str | None) -> tuple[str, str | None]:
+    """The browser could not start (e.g. Chromium missing on the host): no step ran, so this
+    is a failure, never a pass, even if the plain-HTTP page inspection worked."""
+    if error_msg and "Browser execution error" in error_msg:
+        return TestExecutionStatus.FAILED.value, (
+            "Not executed: the browser could not start on this server, so no test steps ran. "
+            "Install it with `python -m playwright install --with-deps chromium`. "
+            f"Details: {error_msg}"
+        )
+    return status, error_msg
+
+
+def _dashboard_summary(state: AgentState | None, workflow_id: str, status: str) -> DashboardWorkflowSummary:
+    summary = (
+        build_dashboard_summary(state)
+        if state
+        else DashboardWorkflowSummary(
+            workflow_id=workflow_id,
+            current_step=WorkflowStep.COMPLETED,
+            is_terminal=True,
+            passed_tests=1 if status in (TestExecutionStatus.PASSED.value, TestExecutionStatus.HEALED.value) else 0,
+            failed_tests=1 if status == TestExecutionStatus.FAILED.value else 0,
+        )
+    )
+    # The workflow state only knows heals the AI healer validated; a run the
+    # engine healed on its own is just as healed
+    if status == TestExecutionStatus.HEALED.value:
+        summary.healed_tests = max(summary.healed_tests, 1)
+    return summary
+
+
 class PlatformWorkflowOrchestrator:
     """Coordinates test execution runs with AI failure diagnosis and self-healing."""
 
@@ -477,22 +551,10 @@ class PlatformWorkflowOrchestrator:
         m1_steps: list[Member1TestStep] = []
         m1_assertions: list[Assertion] = []
         analysis_data: dict[str, Any] | None = None
-        if test_case.description:
-            try:
-                desc_obj = json.loads(test_case.description)
-            except ValueError:
-                desc_obj = None  # a plain-text description: no stored steps
-        else:
-            desc_obj = None
+        desc_obj = _description_json(test_case)
         if desc_obj is not None:
             try:
-                if isinstance(desc_obj, dict):
-                    analysis_data = desc_obj.get("analysis")
-                    raw_steps = desc_obj.get("steps", [])
-                else:
-                    raw_steps = desc_obj
-                if isinstance(raw_steps, list):
-                    m1_steps, m1_assertions = parse_stored_steps(raw_steps, app.base_url)
+                m1_steps, m1_assertions, analysis_data = _stored_steps(desc_obj, app.base_url)
             except (TypeError, ValueError, AttributeError) as exc:
                 # Never fall back to a trivial "open the page" run here: it
                 # would pass a test whose stored steps never ran.
@@ -524,31 +586,7 @@ class PlatformWorkflowOrchestrator:
 
         workflow_id = f"wf-exec-{execution.id}"
 
-        # Initialize AgentState with initial events in AI Orchestrator
-        state = self.ai_orchestrator.get_state(workflow_id)
-        # An execution run again (POST /workflow/execute/<id> after it finished)
-        # starts a new workflow instead of failing on the finished one
-        if state and state.current_step in (WorkflowStep.COMPLETED, WorkflowStep.ABORTED):
-            state = None
-        if not state:
-            state = AgentState(
-                workflow_id=workflow_id,
-                current_step=WorkflowStep.EXECUTION_PENDING,
-                max_healing_attempts=self.ai_orchestrator._config.max_healing_attempts,
-            )
-            state = self.ai_orchestrator._add_event(
-                state,
-                WorkflowEventType.WORKFLOW_STARTED,
-                message=f"Autonomous QA workflow initiated for application '{app.name}'",
-                metadata={"app_name": app.name, "app_url": app.base_url, "execution_id": execution.id},
-            )
-            state = self.ai_orchestrator._add_event(
-                state,
-                WorkflowEventType.STATE_TRANSITION,
-                message=f"Executing test plan with {plural(len(engine_plan.steps), 'step')} on browser engine",
-                metadata={"test_case_id": m1_test_case.test_id, "step_count": len(engine_plan.steps)},
-            )
-            self.ai_orchestrator._workflows[workflow_id] = state
+        state = self._start_workflow(workflow_id, app, execution, m1_test_case.test_id, len(engine_plan.steps))
 
         # Run test via Member 2 (traced, so the dashboard can offer the trace)
         run_opts = options or RunOptions(headless=True)
@@ -593,12 +631,7 @@ class PlatformWorkflowOrchestrator:
             if engine_result.status == TestStatus.HEALED:
                 # The engine healed one or more locators mid-run; keep that visible
                 final_status = TestExecutionStatus.HEALED.value
-                error_msg = "; ".join(
-                    f"Self-healed {st.healing.original_locator} -> {st.healing.selected_locator} "
-                    f"({st.healing.strategy_used}, confidence {st.healing.confidence:.2f})"
-                    for st in engine_result.steps
-                    if st.status == StepStatus.HEALED and st.healing
-                )
+                error_msg = _engine_heal_note(engine_result)
         else:
             # Failure detected -> Member 1 analysed it; validate any heal it proposes
             healed = None
@@ -619,14 +652,7 @@ class PlatformWorkflowOrchestrator:
                 if tried:
                     error_msg += f" (self-healing tried {plural(tried, 'replacement selector')}; none passed)"
 
-        # A heal a reviewer rejected (it reached the wrong element) never passes a test
-        blocked = rejected_heals(test_case)
-        refused = [(old, new) for old, new in _heals_used(shown_result, ai_heal) if old in blocked]
-        if final_status == TestExecutionStatus.HEALED.value and refused:
-            final_status = TestExecutionStatus.FAILED.value
-            old, new = refused[0]
-            error_msg = (f"{old} is gone. Self-healing found {new}, but a reviewer rejected healing this step: "
-                         "update the test's step for this element.")
+        final_status, error_msg = _reviewer_veto(test_case, final_status, error_msg, shown_result, ai_heal)
 
         # Learn from the run: healing memory and the targets' fallbacks/fingerprints
         try:
@@ -635,16 +661,7 @@ class PlatformWorkflowOrchestrator:
         except Exception:  # noqa: BLE001 - learning is best-effort; the run's result stands
             logger.exception("Execution #%s: could not record what the run learned", execution.id)
 
-        # The browser could not start (e.g. Chromium missing on the host): no
-        # step ran, so this is a failure — never report it as passed, even if
-        # the plain-HTTP page inspection worked.
-        if error_msg and "Browser execution error" in error_msg:
-            final_status = TestExecutionStatus.FAILED.value
-            error_msg = (
-                "Not executed: the browser could not start on this server, so no test steps ran. "
-                "Install it with `python -m playwright install --with-deps chromium`. "
-                f"Details: {error_msg}"
-            )
+        final_status, error_msg = _browser_missing(final_status, error_msg)
 
         # Step results and artifacts (screenshots, DOM, trace) for the run view
         descriptions = {st.step_id: describe_step(st) for st in engine_plan.steps}
@@ -669,22 +686,7 @@ class PlatformWorkflowOrchestrator:
             diagnosis = diagnosis_of(state.failure_analysis, error_msg)
             if diagnosis:
                 execution = db.update(TEST_EXECUTIONS, execution.id, diagnosis=diagnosis)
-        dashboard_summary = (
-            build_dashboard_summary(state)
-            if state
-            else DashboardWorkflowSummary(
-                workflow_id=workflow_id,
-                current_step=WorkflowStep.COMPLETED,
-                is_terminal=True,
-                passed_tests=1 if final_status in (TestExecutionStatus.PASSED.value,
-                                                   TestExecutionStatus.HEALED.value) else 0,
-                failed_tests=1 if final_status == TestExecutionStatus.FAILED.value else 0,
-            )
-        )
-        # The workflow state only knows heals the AI healer validated; a run the
-        # engine healed on its own is just as healed
-        if final_status == TestExecutionStatus.HEALED.value:
-            dashboard_summary.healed_tests = max(dashboard_summary.healed_tests, 1)
+        dashboard_summary = _dashboard_summary(state, workflow_id, final_status)
 
         return {
             "execution_id": execution.id,
@@ -698,6 +700,35 @@ class PlatformWorkflowOrchestrator:
             "analysis": analysis_data,
             "diagnosis": diagnosis,
         }
+
+    def _start_workflow(self, workflow_id: str, app: Any, execution: Any, test_id: str, step_count: int) -> AgentState:
+        """The AI orchestrator's state for this execution, started with its first events."""
+        state = self.ai_orchestrator.get_state(workflow_id)
+        # An execution run again (POST /workflow/execute/<id> after it finished)
+        # starts a new workflow instead of failing on the finished one
+        if state and state.current_step in (WorkflowStep.COMPLETED, WorkflowStep.ABORTED):
+            state = None
+        if state:
+            return state
+        state = AgentState(
+            workflow_id=workflow_id,
+            current_step=WorkflowStep.EXECUTION_PENDING,
+            max_healing_attempts=self.ai_orchestrator._config.max_healing_attempts,
+        )
+        state = self.ai_orchestrator._add_event(
+            state,
+            WorkflowEventType.WORKFLOW_STARTED,
+            message=f"Autonomous QA workflow initiated for application '{app.name}'",
+            metadata={"app_name": app.name, "app_url": app.base_url, "execution_id": execution.id},
+        )
+        state = self.ai_orchestrator._add_event(
+            state,
+            WorkflowEventType.STATE_TRANSITION,
+            message=f"Executing test plan with {plural(step_count, 'step')} on browser engine",
+            metadata={"test_case_id": test_id, "step_count": step_count},
+        )
+        self.ai_orchestrator._workflows[workflow_id] = state
+        return state
 
     def _submit_ready(self, engine_result: EngineTestResult, workflow_id: str, test_id: str,
                       engine_plan: EngineTestPlan) -> ExecutionResult:
