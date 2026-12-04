@@ -150,20 +150,20 @@ async def create_patch(
         # Someone reviewed the proposals: change only what they approved
         findings = [f for f in findings if f.get("approved_by")]
     if not findings:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="No open findings for this site; scan it first.")
 
     repo = (payload.repo or "").strip() or None
     if not repo:
         repo, _project = _repo_for(db, user, payload.target_url)
     if not repo:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="No repository is linked to this site. Add the repository to its project in "
                                    "Autopilot (Settings → Git repository), or enter one here.")
     try:
         built = await asyncio.to_thread(generate, repo, findings, payload.target_url, git_auth(db, user.uid, repo))
     except SourceError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     row = store_patch(db, built, target_url=payload.target_url, repo=repo, findings=findings,
                       actor=actor_for(user, payload.actor), owner_uid=user.uid)
@@ -381,7 +381,7 @@ async def open_pull_request(
     try:
         pr = await asyncio.to_thread(create_pull_request, db, row, user.uid, payload.title if payload else None)
     except PullRequestError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     record_audit(db, actor=actor_for(user, "dev_active"), kind="patch", ref=str(patch_id), owner_uid=user.uid,
                  message=f"Pull request #{pr['number']} opened on {row.get('repo')} for fix patch #{patch_id}")
     return pr

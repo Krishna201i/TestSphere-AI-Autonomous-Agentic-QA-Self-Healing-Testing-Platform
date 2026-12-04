@@ -59,7 +59,7 @@ def create_test_execution(
         )
     except InvalidExecutionStatusError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 
@@ -154,7 +154,7 @@ def accept_visual_change(
     owner = execution.get("owner_uid") or "local-dev"
     if not (execution.get("visual") or {}).get("current") or \
             not accept_baseline(owner, execution_id, execution["test_case_id"]):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="This execution has no screenshot to accept (it failed, or its artifacts expired).")
     visual = {**execution["visual"], "changed": False, "accepted": True}
     db.update(TEST_EXECUTIONS, execution_id, visual=visual)
@@ -184,7 +184,7 @@ def update_test_execution(
         )
     except InvalidExecutionStatusError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 

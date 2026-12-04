@@ -71,7 +71,7 @@ async def connect_github(payload: GitHubConnect, db: Store = Depends(get_db),
         account = await asyncio.to_thread(check)
         sealed = encrypt(token)
     except GitHubError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except SecretBoxError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     fields = {"login": account["login"], "name": account.get("name"), "avatar_url": account.get("avatar_url"),
@@ -138,11 +138,11 @@ def save_git_credential(payload: GitCredential, db: Store = Depends(get_db),
     """Save (or replace) the credential used to fetch private repositories from one host."""
     host = payload.host.strip().lower().removeprefix("https://").split("/", 1)[0]
     if host not in git_hosts():
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail=f"{host} is not an allowed Git host ({', '.join(sorted(git_hosts()))}).")
     username = (payload.username or "").strip() or TOKEN_USERS.get(host, "git")
     if ":" in username or any(c in payload.token for c in "\r\n"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid user name or token.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid user name or token.")
     try:
         sealed = encrypt(payload.token.strip())
     except SecretBoxError as exc:

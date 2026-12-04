@@ -77,11 +77,11 @@ class SaveRequest(BaseModel):
 def _start_url(project: Record, start_path: str | None) -> str:
     base = (project.get("app_url") or "").strip()
     if not base:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="This project has no site URL yet: set one in Autopilot first.")
     url = urljoin(base, (start_path or "").strip()) if start_path else base
     if (urlparse(url).hostname or "").lower() != (urlparse(base).hostname or "").lower():
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="The start page must be on the project's own site.")
     return url
 
@@ -95,10 +95,10 @@ async def _analysis(owner: str, url: str, instruction: str | None = None) -> dic
     try:
         analysis = await URLAnalyzerService.analyze_live_website(url=url, prompt=instruction)
     except ValueError as exc:  # a URL the server may not fetch (netguard), or malformed
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     if not analysis.get("success"):
         reason = f"HTTP {analysis['status_code']}" if analysis.get("status_code") else analysis.get("error") or "unreachable"
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail=f"Could not load {url} ({reason}), so the steps cannot be checked against it.")
     for k in [k for k, (at, _) in _analyses.items() if time.monotonic() - at >= ANALYSIS_TTL]:
         _analyses.pop(k, None)
@@ -158,7 +158,7 @@ def _studio_test(db: Store, user: User, project: Record, test_id: int) -> Record
 
 
 def _refuse(problems: list[str]) -> HTTPException:
-    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                          detail="The test cannot be saved yet: " + " ".join(problems))
 
 
@@ -275,7 +275,7 @@ def export_playwright(test_id: int, db: Store = Depends(get_db),
     tc = ensure_owned(user, db.get(TEST_CASES, test_id), "Test")
     steps = _stored(tc).get("steps")
     if not isinstance(steps, list) or not steps:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="This test has no stored steps.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="This test has no stored steps.")
     slug = re.sub(r"[^a-z0-9]+", "-", str(tc.get("name") or "test").lower()).strip("-")[:60] or "test"
     return PlainTextResponse(studio.to_playwright(str(tc.get("name") or "Test"), steps),
                              headers={"Content-Disposition": f'attachment; filename="{slug}.spec.ts"'})
@@ -368,7 +368,7 @@ async def import_playwright(project_id: int, body: ImportRequest, db: Store = De
     url = _start_url(project, body.start_path)
     parsed = parse_spec(body.text, body.filename.rsplit("/", 1)[-1])
     if not parsed["tests"]:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="No Playwright tests found: expected test('name', async ({ page }) => { ... }).")
     return {"files": _imported([parsed], await _analysis(user.uid, url), url)}
 
@@ -398,15 +398,15 @@ async def import_from_repo(project_id: int, body: SuggestRequest | None = None, 
     project = await asyncio.to_thread(owned_project, db, user, project_id)
     repo = (project.get("repo_url") or "").strip()
     if not repo:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="This project has no repository: add its Git URL in Projects first.")
     url = _start_url(project, body.start_path if body else None)
     try:
         auth = await asyncio.to_thread(git_auth, db, user.uid, repo)
         parsed = await asyncio.to_thread(_repo_specs, repo, auth)
     except SourceError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     if not parsed:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="No Playwright tests found in the repository (*.spec.ts / *.test.js using @playwright/test).")
     return {"files": _imported(parsed, await _analysis(user.uid, url), url)}

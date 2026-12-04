@@ -17,8 +17,6 @@ import pytest
 
 from security import ActiveScanner, OutOfScopeError, ScopePolicy
 
-pytestmark = pytest.mark.asyncio
-
 
 class _Vulnerable(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802

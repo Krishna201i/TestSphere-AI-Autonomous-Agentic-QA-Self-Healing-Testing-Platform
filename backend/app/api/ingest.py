@@ -125,7 +125,7 @@ def ingest(req: IngestRequest, db: Store = Depends(get_db), user: User = Depends
     source = req.source.strip()
     actor = actor_for(user, req.actor)
     if not source:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Source is required.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Source is required.")
     try:
         blueprint = ingest_source(source, git_auth(db, user.uid, source) if is_git_url(source) else None)
     except (SourceError, NotADirectoryError) as exc:

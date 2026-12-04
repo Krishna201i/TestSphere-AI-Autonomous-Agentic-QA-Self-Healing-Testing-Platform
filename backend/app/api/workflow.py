@@ -58,11 +58,11 @@ class AnalyzeURLRequest(BaseModel):
 async def analyze_url_endpoint(req: AnalyzeURLRequest, _user: User = Depends(limit_runs)) -> dict[str, Any]:
     """Perform live DOM element extraction, security/a11y audit, and QA synthesis on any URL."""
     if not req.url.strip():
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A URL is required.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="A URL is required.")
     try:
         URLAnalyzerService.normalize_url(req.url)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     return await URLAnalyzerService.analyze_live_website(
         url=req.url,
         prompt=req.prompt,
@@ -97,7 +97,7 @@ async def plan_and_execute_workflow(
             # Perform live website inspection on the target URL
             target_url = (req.app_url or "").strip()
             if not target_url:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                                     detail="Give the page to test (app_url) or an existing test_case_id.")
             try:
                 live_analysis = await URLAnalyzerService.analyze_live_website(
@@ -119,7 +119,7 @@ async def plan_and_execute_workflow(
                 await asyncio.to_thread(record_audit, db, actor=actor, kind="qa", level="error", owner_uid=user.uid,
                                         message=f"QA run refused: {target_url} did not load ({reason})")
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=f"Could not load {target_url} ({reason}). Check the URL — no tests were planned from an error page.",
                 )
 

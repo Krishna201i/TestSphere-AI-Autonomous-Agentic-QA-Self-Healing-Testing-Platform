@@ -16,8 +16,6 @@ import pytest
 from app.services.xss_confirm import confirm_in_browser
 from security import ActiveScanner, ScopePolicy
 
-pytestmark = pytest.mark.asyncio
-
 
 class _Site(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802

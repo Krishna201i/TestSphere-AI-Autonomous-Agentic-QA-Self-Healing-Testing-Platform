@@ -9,13 +9,9 @@ findings survive untouched.
 
 import asyncio
 
-import pytest
-
 from agents.llm.exceptions import LLMResponseError
 from security import Finding, FindingSource, Severity
 from security.ai import AIInsight, _match, triage
-
-pytestmark = pytest.mark.asyncio
 
 
 def _finding(check_id: str, component: str = "https://app.test/", sev: Severity = Severity.HIGH) -> Finding:

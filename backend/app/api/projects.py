@@ -99,7 +99,7 @@ async def verify_domain(project_id: int, db: Store = Depends(get_db),
     project = await asyncio.to_thread(owned_project, db, user, project_id)
     ok, message = await domain_verify.check(db, project)
     if not ok:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=message)
     project = await asyncio.to_thread(owned_project, db, user, project_id)
     return {**domain_verify.instructions(db, project), "message": message}
 
@@ -146,7 +146,7 @@ async def link_database(
         schema = await asyncio.to_thread(read)
         sealed = encrypt(payload.url.strip())
     except dbsource.DatabaseError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except SecretBoxError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     row = db.update(PROJECTS, project_id, db_url=sealed, database=schema["database"], db_schema=json.dumps(schema),

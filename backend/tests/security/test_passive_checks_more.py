@@ -15,8 +15,6 @@ import pytest
 
 from security import PassiveScanner, ScopePolicy
 
-pytestmark = pytest.mark.asyncio
-
 TRACEBACK = """<pre>Traceback (most recent call last):
   File "/srv/app/views.py", line 12, in checkout
 ZeroDivisionError: division by zero</pre>"""

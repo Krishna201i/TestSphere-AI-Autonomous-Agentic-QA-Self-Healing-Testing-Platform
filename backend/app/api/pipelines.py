@@ -52,7 +52,7 @@ class QuickRunRequest(BaseModel):
 
 def _ensure_startable(db: Store, project: Record) -> None:
     if not project.get("app_url"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="Set the project's app URL before running the pipeline.")
     running = active_run(db, project["id"])
     if running:
@@ -82,7 +82,7 @@ async def quick_run(req: QuickRunRequest, db: Store = Depends(get_db), user: Use
         url = _check_http_url(req.url, "URL")
         repo = _check_http_url(req.repo_url, "Repository URL") or None
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     chosen = req.model_dump(include={"generation_profile", "sign_in_first", "active_scan"}, exclude_none=True)
     project = await asyncio.to_thread(_quick_project, db, user, url, repo, req.prompt, chosen)
     return await _start(db, user, project)
@@ -230,7 +230,7 @@ async def deploy_project(project_id: int, db: Store = Depends(get_db), user: Use
     """Deploy the project through its hook, verify health and smoke tests, roll back on failure."""
     project = owned_project(db, user, project_id)
     if not project.get("deploy_hook_url"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="Add a deploy hook to the project first (Autopilot → Settings).")
     if deploy.active_deployment(db, project_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A deployment of this project is already running.")

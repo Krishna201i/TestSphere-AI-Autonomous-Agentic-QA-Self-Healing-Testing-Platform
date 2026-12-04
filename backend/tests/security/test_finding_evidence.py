@@ -13,7 +13,6 @@ import subprocess
 from urllib.parse import urlsplit
 
 import httpx
-import pytest
 
 from security import ActiveScanner, PassiveScanner, ScopePolicy
 from security.findings import (
@@ -25,8 +24,6 @@ from security.findings import (
     tier_of,
 )
 from tests.security.test_active_scanner import site  # noqa: F401 - the vulnerable app fixture
-
-pytestmark = pytest.mark.asyncio
 
 
 def _scanner(base):

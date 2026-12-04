@@ -51,6 +51,11 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 markers = ["suite_export_on: keep the Playwright suite export on in a pipeline test"]
+filterwarnings = [
+    # Deprecated framework constants and misplaced asyncio marks fail the suite, not just warn (L16, L17)
+    "error:'HTTP_.*' is deprecated",
+    "error:The test <.*> is marked with '@pytest.mark.asyncio' but it is not an async function",
+]
 
 [tool.coverage.run]
 # What the server runs; the tests and scripts are not measured

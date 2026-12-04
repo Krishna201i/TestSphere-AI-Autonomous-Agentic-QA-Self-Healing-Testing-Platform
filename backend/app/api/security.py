@@ -295,7 +295,7 @@ def approve_finding(
 async def _retest(row, scanner: PassiveScanner, db: Store, actor: str, owner_uid: str | None,
                   active_scanner: ActiveScanner | None = None) -> dict[str, Any]:
     if row.check_id.startswith("SEC-DEP-"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="A vulnerable dependency is retested by ingesting the repository again "
                                    "(it is checked on every push, or run the pipeline).")
     if row.check_id in ACTIVE_CHECK_IDS and not settings.SECURITY_ACTIVE_SCAN:
@@ -357,7 +357,7 @@ async def retest(
     scan), and passing one to the passive scanner wrongly came back "pass".
     """
     if finding.check_id.startswith("SEC-DEP-"):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail="A vulnerable dependency is retested by ingesting the repository again.")
     retester = scanner
     if finding.check_id in ACTIVE_CHECK_IDS:
@@ -397,12 +397,12 @@ def list_targets(db: Store = Depends(get_db), user: User = Depends(get_current_u
 def add_target(req: TargetRequest, db: Store = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
     """Add a site; active scans of it are allowed once its ownership is verified."""
     if len(db.find(SCAN_TARGETS, owner_uid=user.uid)) >= MAX_SCAN_TARGETS:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                             detail=f"At most {MAX_SCAN_TARGETS} sites per account; remove one first.")
     try:
         row = domain_verify.add_target(db, user.uid, req.url)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     store.record_audit(db, actor=actor_for(user, None), kind="scan", level="info", ref=str(row["id"]),
                        message=f"Added {row['host']} for active testing (ownership not yet verified)",
                        owner_uid=user.uid)
@@ -422,7 +422,7 @@ async def verify_target(target_id: int, db: Store = Depends(get_db), user: User 
     row = await asyncio.to_thread(_owned_target, db, user, target_id)
     ok, message = await domain_verify.check_target(db, row)
     if not ok:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=message)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=message)
     await asyncio.to_thread(store.record_audit, db, actor=actor_for(user, None), kind="scan", level="success",
                             ref=str(target_id), message=f"Verified ownership of {row['host']} for active testing",
                             owner_uid=user.uid)
