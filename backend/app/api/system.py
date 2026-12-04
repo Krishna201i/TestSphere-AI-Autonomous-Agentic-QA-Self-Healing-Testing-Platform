@@ -73,8 +73,18 @@ def _privacy_facts() -> dict[str, Any]:
     }
 
 
+WORKER_STATS_SECONDS = 60.0  # the dashboard polls this page every minute; each look is database reads
+_worker_stats: dict[str, Any] = {"at": None, "stats": None}
+
+
 def _worker_llm_stats() -> dict[str, Any] | None:
-    """The worker's model-call stats as its latest heartbeat stored them, or None when there is none."""
+    """The worker's model-call stats as its latest heartbeat stored them, or None when there is none
+    (or no worker: inline runs are this process's own)."""
+    if settings.PIPELINE_EXECUTION != "worker":
+        return None
+    now = time.monotonic()
+    if _worker_stats["at"] is not None and now - _worker_stats["at"] < WORKER_STATS_SECONDS:
+        return _worker_stats["stats"]
     from app.database.session import get_store
     from app.database.store import StoreUnavailableError
     from app.models import PIPELINE_RUNS
@@ -84,7 +94,9 @@ def _worker_llm_stats() -> dict[str, Any] | None:
         rows = get_store().find(PIPELINE_RUNS, order_by="heartbeat_at", descending=True, limit=3)
     except StoreUnavailableError:
         return None
-    return next((row["llm_stats"] for row in rows if row.get("llm_stats") is not None), None)
+    stats = next((row["llm_stats"] for row in rows if row.get("llm_stats") is not None), None)
+    _worker_stats.update(at=now, stats=stats)
+    return stats
 
 
 def _llm_facts(llm: LLMConfig) -> dict[str, Any]:

@@ -23,9 +23,13 @@ from app.models import PIPELINE_RUNS
 
 @pytest.fixture(autouse=True)
 def clean():
+    from app.api import system
+
     telemetry.reset()
+    system._worker_stats.update(at=None, stats=None)
     yield
     telemetry.reset()
+    system._worker_stats.update(at=None, stats=None)
 
 
 def _provider(handler) -> APIProvider:
@@ -191,7 +195,39 @@ def test_signed_in_system_info_shows_provider_stats(monkeypatch):
     assert chain[0]["name"] == "groq" and chain[0]["stats"] == {"api": telemetry.stats()["groq"]}  # no worker yet
 
 
+def _count_run_reads(store, monkeypatch) -> list[int]:
+    reads, find = [], store.find
+    monkeypatch.setattr(store, "find", lambda collection, *a, **kw: (
+        reads.append(1) if collection == PIPELINE_RUNS else None, find(collection, *a, **kw))[1])
+    return reads
+
+
+def test_system_info_reads_no_run_records_without_a_worker(monkeypatch, fresh_store):
+    monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "inline")
+    monkeypatch.setenv("LLM_PROVIDER", "chain")
+    monkeypatch.setenv("GROQ_API_KEY", "gq")
+    reads = _count_run_reads(fresh_store, monkeypatch)
+    TestClient(app).get("/api/system", headers={"Authorization": "Bearer t"})
+    assert reads == []  # the dashboard polls this every minute: Firestore reads are a daily quota
+
+
+def test_system_info_reads_the_workers_stats_once_a_minute(monkeypatch, fresh_store):
+    monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
+    monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "worker")
+    monkeypatch.setenv("LLM_PROVIDER", "chain")
+    monkeypatch.setenv("GROQ_API_KEY", "gq")
+    reads = _count_run_reads(fresh_store, monkeypatch)
+    client = TestClient(app)
+    for _ in range(3):
+        client.get("/api/system", headers={"Authorization": "Bearer t"})
+    assert len(reads) == 1
+
+
 def test_system_info_shows_the_workers_stats_from_its_last_heartbeat(monkeypatch, fresh_store):
+    monkeypatch.setattr(settings, "PIPELINE_EXECUTION", "worker")
     monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
     monkeypatch.setattr(auth, "verify_token", lambda token: {"uid": "alice", "email": "a@example.com"})
     monkeypatch.setenv("LLM_PROVIDER", "chain")
